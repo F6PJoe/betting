@@ -55,9 +55,12 @@ force = "--force" in sys.argv
 snapshot_only = "--snapshot-only" in sys.argv
 
 # Only record a CLV snapshot when a game is within this many hours of kickoff.
-# Matches --only-if-kickoff-within on the fetch side; see the snapshot_only
-# branch in main() for why both ends need it.
-SNAPSHOT_KICKOFF_WINDOW_H = 6
+# MUST MATCH --only-if-kickoff-within in nfl_line_snapshots.yml. If this is the
+# larger of the two, this end re-logs the odds tab the fetcher declined to
+# refresh, writing a stale price under a fresh timestamp — which is how prop
+# "closing" lines became morning lines before --props-if-kickoff-within existed.
+# Narrowed 6 -> 3 on 2026-11-28 with the move to a uniform cron.
+SNAPSHOT_KICKOFF_WINDOW_H = 3
 
 
 # ── Google Sheets helpers ──────────────────────────────────────────────────────

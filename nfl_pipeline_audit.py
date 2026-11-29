@@ -83,6 +83,53 @@ def audit(gc) -> list:
     except Exception as e:
         _check(results, "Pipeline freshness", False, "could not read Line Log", str(e))
 
+    # ── Did a snapshot actually land in the hour before each kickoff? ─────────
+    # "Pipeline freshness" above only proves SOMETHING ran recently. It cannot
+    # see a game that got no snapshot near its own kickoff, and that is exactly
+    # what went wrong for four weeks: the aimed cron grid had structural dead
+    # windows (every Wednesday UTC, and Mon 08:30Z -> Tue 04:00Z, i.e. Monday
+    # Night Football), so 9 of 60 games played after 1 Nov had their last
+    # recorded line 133 minutes to 21 hours before kickoff. 130 bets and 66.3
+    # units got a Closing Line written from hours earlier, so CLV was WRONG
+    # rather than missing — nothing errored and nothing looked stale.
+    #
+    # The closing line has to be after the T-90 inactive report to mean
+    # anything, so 60 minutes is the bar. Lines-only runs are cheap and the
+    # uniform grid puts 4 firings in that band; needing one is not demanding.
+    try:
+        log = edges.sheet_to_dicts(sh.worksheet(tracking.LINE_LOG_TAB))
+        latest = {}
+        for r in log:
+            gid = r.get("Game ID")
+            ko = tracking._parse_utc(r.get("Kickoff UTC"))
+            sn = tracking._parse_utc(r.get("Snapshot"))
+            if not gid or ko is None or sn is None or sn >= ko:
+                continue
+            if gid not in latest or sn > latest[gid][1]:
+                latest[gid] = (ko, sn, r.get("Game"))
+
+        recent = {g: v for g, v in latest.items()
+                  if 0 <= (now_utc - v[0]).total_seconds() <= 10 * 86400}
+        missed = {g: v for g, v in recent.items()
+                  if (v[0] - v[1]).total_seconds() / 60 > 60}
+        if not recent:
+            _check(results, "Closing snapshot near kickoff", True,
+                   "no games kicked off in the last 10 days")
+        else:
+            worst = max(missed.values(),
+                        key=lambda v: (v[0] - v[1]).total_seconds(),
+                        default=None)
+            detail = ""
+            if worst is not None:
+                detail = (f"worst: {worst[2]} last line "
+                          f"T-{(worst[0]-worst[1]).total_seconds()/60:.0f}m")
+            _check(results, "Closing snapshot near kickoff", not missed,
+                   f"{len(recent)-len(missed)}/{len(recent)} games in the last "
+                   f"10 days have a line inside the final hour", detail)
+    except Exception as e:
+        _check(results, "Closing snapshot near kickoff", False,
+               "could not measure", str(e))
+
     # ── Odds tab: present, one week, not stale ───────────────────────────────
     try:
         odds = edges.sheet_to_dicts(sh.worksheet("NFL Odds"))

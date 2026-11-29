@@ -29,247 +29,48 @@ name: NFL Line Snapshots (CLV)
 
 on:
   schedule:
-  # GENERATED — do not hand-edit. Run nfl_gen_snapshot_crons.py and paste.
+  # ONE UNIFORM CRON. Do not replace this with a grid aimed at kickoff times.
   #
-  # Rebuilt 2026-10-27 for EASTERN STANDARD TIME from the real remaining
-  # schedule. The previous grid was built for EDT and the clocks go back on
-  # 1 Nov: every kickoff moves an hour later in UTC (the Sunday slate alone,
-  # 93 games, 17:00 -> 18:00), so it would have fired an hour early on all of
-  # them. Generating from the schedule also picks up the Thanksgiving, Black
-  # Friday, Saturday and Christmas slots, which are not in the weekly pattern.
+  # WHY THE AIMED GRID WAS REMOVED (2026-11-28)
+  # The previous version held 217 entries, each placed at a measured lead
+  # before a real kickoff. GitHub fired about 214 of them a week, so it looked
+  # healthy, but the firings arrived displaced by hours and in bursts, and the
+  # displacement was not random — it left the same holes every week. Every
+  # Wednesday UTC was zero runs, four weeks running, and Mon 08:30Z -> Tue
+  # 04:00Z was dead every week, which is exactly Monday Night Football. On
+  # Sun 22 Nov, 23 runs landed between 00:00 and 08:00Z where only 5 entries
+  # existed, then nothing for the 8 hours holding ~25 entries.
   #
-  # THE GUARANTEE THESE TIMES BUY
-  # A firing scheduled at lead l lands at (l - lag) minutes before kickoff, so
-  # it falls inside the final 60 minutes exactly when lag is in [l-60, l).
-  # Leads step by <= 60 from 350 down to 20, so those intervals OVERLAP and the
-  # safe range is continuous rather than a set of hopeful guesses.
+  # Measured cost: of 60 games played between 1 Nov and the 27 Nov outage, 9
+  # had NO snapshot in the final hour — every London 9:30 AM game, the
+  # Thanksgiving and Saturday afternoon games, and the standalone night games
+  # (last line T-133m to T-21h). Those 9 carried 130 bets and 66.3 units, 14%
+  # of volume, and each one still got a "closing" line written from hours
+  # before kickoff, so CLV was quietly wrong rather than blank.
   #
-  # Swept every lag from 0 to 420 against all 165 remaining games: every game
-  # gets a firing inside the hour before kickoff for ANY lag up to 349 minutes.
-  # Measured lag over 100 real runs of this workflow was median 61, 95th pct
-  # 197, max 243 — so there is ~107 minutes of headroom beyond the worst ever
-  # observed. The failure mode being insured against is not one slow run but
-  # CORRELATED delay, when scheduler congestion makes every cron in a window
-  # late together.
+  # An aimed grid cannot survive that, because aim assumes the firing lands
+  # near where it was pointed.
   #
-  # Nothing sits on :00 or :30 — measured, the worst delays came from those.
-    - cron: '3 0 * * 0'
-    - cron: '15 0 * * 0'
-    - cron: '33 0 * * 0'
-    - cron: '45 0 * * 0'
-    - cron: '3 1 * * 0'
-    - cron: '40 8 * * 0'
-    - cron: '10 9 * * 0'
-    - cron: '40 9 * * 0'
-    - cron: '10 10 * * 0'
-    - cron: '40 10 * * 0'
-    - cron: '10 11 * * 0'
-    - cron: '40 11 * * 0'
-    - cron: '55 11 * * 0'
-    - cron: '10 12 * * 0'
-    - cron: '25 12 * * 0'
-    - cron: '40 12 * * 0'
-    - cron: '55 12 * * 0'
-    - cron: '10 13 * * 0'
-    - cron: '25 13 * * 0'
-    - cron: '40 13 * * 0'
-    - cron: '55 13 * * 0'
-    - cron: '10 14 * * 0'
-    - cron: '40 14 * * 0'
-    - cron: '10 15 * * 0'
-    - cron: '15 15 * * 0'
-    - cron: '25 15 * * 0'
-    - cron: '40 15 * * 0'
-    - cron: '45 15 * * 0'
-    - cron: '55 15 * * 0'
-    - cron: '10 16 * * 0'
-    - cron: '15 16 * * 0'
-    - cron: '25 16 * * 0'
-    - cron: '40 16 * * 0'
-    - cron: '45 16 * * 0'
-    - cron: '55 16 * * 0'
-    - cron: '10 17 * * 0'
-    - cron: '15 17 * * 0'
-    - cron: '25 17 * * 0'
-    - cron: '40 17 * * 0'
-    - cron: '45 17 * * 0'
-    - cron: '15 18 * * 0'
-    - cron: '33 18 * * 0'
-    - cron: '45 18 * * 0'
-    - cron: '3 19 * * 0'
-    - cron: '15 19 * * 0'
-    - cron: '33 19 * * 0'
-    - cron: '45 19 * * 0'
-    - cron: '3 20 * * 0'
-    - cron: '15 20 * * 0'
-    - cron: '33 20 * * 0'
-    - cron: '45 20 * * 0'
-    - cron: '3 21 * * 0'
-    - cron: '33 21 * * 0'
-    - cron: '3 22 * * 0'
-    - cron: '33 22 * * 0'
-    - cron: '45 22 * * 0'
-    - cron: '3 23 * * 0'
-    - cron: '15 23 * * 0'
-    - cron: '33 23 * * 0'
-    - cron: '45 23 * * 0'
-    - cron: '3 0 * * 1'
-    - cron: '15 0 * * 1'
-    - cron: '33 0 * * 1'
-    - cron: '45 0 * * 1'
-    - cron: '3 1 * * 1'
-    - cron: '25 19 * * 1'
-    - cron: '55 19 * * 1'
-    - cron: '25 20 * * 1'
-    - cron: '55 20 * * 1'
-    - cron: '25 21 * * 1'
-    - cron: '55 21 * * 1'
-    - cron: '25 22 * * 1'
-    - cron: '40 22 * * 1'
-    - cron: '55 22 * * 1'
-    - cron: '10 23 * * 1'
-    - cron: '25 23 * * 1'
-    - cron: '40 23 * * 1'
-    - cron: '55 23 * * 1'
-    - cron: '10 0 * * 2'
-    - cron: '25 0 * * 2'
-    - cron: '40 0 * * 2'
-    - cron: '55 0 * * 2'
-    - cron: '10 19 * * 3'
-    - cron: '40 19 * * 3'
-    - cron: '10 20 * * 3'
-    - cron: '40 20 * * 3'
-    - cron: '10 21 * * 3'
-    - cron: '40 21 * * 3'
-    - cron: '10 22 * * 3'
-    - cron: '25 22 * * 3'
-    - cron: '40 22 * * 3'
-    - cron: '55 22 * * 3'
-    - cron: '10 23 * * 3'
-    - cron: '25 23 * * 3'
-    - cron: '40 23 * * 3'
-    - cron: '55 23 * * 3'
-    - cron: '10 0 * * 4'
-    - cron: '25 0 * * 4'
-    - cron: '40 0 * * 4'
-    - cron: '10 12 * * 4'
-    - cron: '40 12 * * 4'
-    - cron: '10 13 * * 4'
-    - cron: '40 13 * * 4'
-    - cron: '10 14 * * 4'
-    - cron: '40 14 * * 4'
-    - cron: '10 15 * * 4'
-    - cron: '25 15 * * 4'
-    - cron: '40 15 * * 4'
-    - cron: '55 15 * * 4'
-    - cron: '10 16 * * 4'
-    - cron: '25 16 * * 4'
-    - cron: '40 16 * * 4'
-    - cron: '55 16 * * 4'
-    - cron: '10 17 * * 4'
-    - cron: '25 17 * * 4'
-    - cron: '40 17 * * 4'
-    - cron: '10 18 * * 4'
-    - cron: '25 18 * * 4'
-    - cron: '40 18 * * 4'
-    - cron: '55 18 * * 4'
-    - cron: '10 19 * * 4'
-    - cron: '25 19 * * 4'
-    - cron: '40 19 * * 4'
-    - cron: '55 19 * * 4'
-    - cron: '10 20 * * 4'
-    - cron: '25 20 * * 4'
-    - cron: '40 20 * * 4'
-    - cron: '55 20 * * 4'
-    - cron: '10 21 * * 4'
-    - cron: '25 21 * * 4'
-    - cron: '40 21 * * 4'
-    - cron: '55 21 * * 4'
-    - cron: '10 22 * * 4'
-    - cron: '25 22 * * 4'
-    - cron: '40 22 * * 4'
-    - cron: '55 22 * * 4'
-    - cron: '10 23 * * 4'
-    - cron: '25 23 * * 4'
-    - cron: '40 23 * * 4'
-    - cron: '55 23 * * 4'
-    - cron: '10 0 * * 5'
-    - cron: '25 0 * * 5'
-    - cron: '40 0 * * 5'
-    - cron: '55 0 * * 5'
-    - cron: '10 12 * * 5'
-    - cron: '40 12 * * 5'
-    - cron: '10 13 * * 5'
-    - cron: '40 13 * * 5'
-    - cron: '10 14 * * 5'
-    - cron: '40 14 * * 5'
-    - cron: '10 15 * * 5'
-    - cron: '25 15 * * 5'
-    - cron: '40 15 * * 5'
-    - cron: '55 15 * * 5'
-    - cron: '10 16 * * 5'
-    - cron: '25 16 * * 5'
-    - cron: '40 16 * * 5'
-    - cron: '55 16 * * 5'
-    - cron: '10 17 * * 5'
-    - cron: '25 17 * * 5'
-    - cron: '40 17 * * 5'
-    - cron: '55 17 * * 5'
-    - cron: '10 18 * * 5'
-    - cron: '25 18 * * 5'
-    - cron: '40 18 * * 5'
-    - cron: '55 18 * * 5'
-    - cron: '10 19 * * 5'
-    - cron: '25 19 * * 5'
-    - cron: '40 19 * * 5'
-    - cron: '55 19 * * 5'
-    - cron: '10 20 * * 5'
-    - cron: '25 20 * * 5'
-    - cron: '40 20 * * 5'
-    - cron: '55 20 * * 5'
-    - cron: '10 21 * * 5'
-    - cron: '25 21 * * 5'
-    - cron: '55 21 * * 5'
-    - cron: '25 22 * * 5'
-    - cron: '40 22 * * 5'
-    - cron: '55 22 * * 5'
-    - cron: '10 23 * * 5'
-    - cron: '25 23 * * 5'
-    - cron: '40 23 * * 5'
-    - cron: '55 23 * * 5'
-    - cron: '10 0 * * 6'
-    - cron: '25 0 * * 6'
-    - cron: '40 0 * * 6'
-    - cron: '55 0 * * 6'
-    - cron: '10 16 * * 6'
-    - cron: '40 16 * * 6'
-    - cron: '10 17 * * 6'
-    - cron: '40 17 * * 6'
-    - cron: '10 18 * * 6'
-    - cron: '40 18 * * 6'
-    - cron: '10 19 * * 6'
-    - cron: '25 19 * * 6'
-    - cron: '33 19 * * 6'
-    - cron: '40 19 * * 6'
-    - cron: '55 19 * * 6'
-    - cron: '3 20 * * 6'
-    - cron: '10 20 * * 6'
-    - cron: '25 20 * * 6'
-    - cron: '33 20 * * 6'
-    - cron: '40 20 * * 6'
-    - cron: '55 20 * * 6'
-    - cron: '3 21 * * 6'
-    - cron: '10 21 * * 6'
-    - cron: '25 21 * * 6'
-    - cron: '33 21 * * 6'
-    - cron: '40 21 * * 6'
-    - cron: '3 22 * * 6'
-    - cron: '33 22 * * 6'
-    - cron: '45 22 * * 6'
-    - cron: '3 23 * * 6'
-    - cron: '15 23 * * 6'
-    - cron: '33 23 * * 6'
-    - cron: '45 23 * * 6'
+  # WHY A UNIFORM GRID IS IMMUNE
+  # The kickoff guard is evaluated when the run EXECUTES, not when it was
+  # scheduled. So a firing delayed four hours still does the right thing for
+  # the moment it actually lands. With firings spaced evenly everywhere, there
+  # is no lead to miss: simulated against all 272 kickoffs, every kickoff gets
+  # 4 firings inside the final 60 minutes and one inside the final 30, for ANY
+  # uniform lag from 0 to 600 minutes. The old grid's guarantee held only up
+  # to 349 and depended on lag being near its historical median.
+  #
+  # :03 :18 :33 :48 — 15-minute spacing, skipping :00 and :30, which measured
+  # as the most contested minutes on GitHub's scheduler.
+  #
+  # COST. 98 firings a day, but only ~9.9 do any work: the rest exit free on
+  # the kickoff guard, and an empty Odds API response costs 0 credits. Actions
+  # minutes are free on a public repo. Simulated over the rest of the season:
+  # ~7,679 credits per 30 days against the 20,000 plan (November used 6,570),
+  # with --only-if-kickoff-within 3. Widening that guard back to 6 roughly
+  # doubles the spend and buys nothing — the 3-hour window already contains
+  # the T-90 inactive report, which is the line worth measuring.
+    - cron: '3,18,33,48 * * * *'
 
   workflow_dispatch:
 
@@ -305,9 +106,19 @@ jobs:
         run: echo "ODDS_API_KEY=${{ secrets.ODDS_API_KEY }}" >> .env
 
       # --lines-only skips the per-event prop calls: ~19 credits instead of ~149.
-      # --only-if-kickoff-within 6 exits free when nothing kicks off soon: the
-      # crons are day-of-week based, so without it every Sunday and Monday fires
-      # in bye weeks and the off-season (Sun Sep 6 alone: 18 fires, zero games).
+      #
+      # --only-if-kickoff-within 3 is what makes a uniform every-15-minutes
+      # cron affordable: it is the guard, not the cron count, that decides
+      # spending. 98 firings a day, ~9.9 of them inside 3 hours of a kickoff,
+      # the rest exit before touching the API, and an empty response is free.
+      # It is evaluated at EXECUTION time, which is why a delayed firing still
+      # does the right thing — see the note on the schedule block above.
+      #
+      # 3 hours, not 6: the only line worth measuring sits after the T-90
+      # inactive report, so the second three hours bought nothing and roughly
+      # doubled the credits. Was 6 while the crons were aimed at specific
+      # leads and a firing could arrive long before the lead it was placed at.
+      #
       # --props-if-kickoff-within 60 (MINUTES) refreshes player props on the
       # firings that land inside the final ~60 minutes, so a prop's closing
       # line is a real one. Without it --lines-only carried the MORNING prop
@@ -315,12 +126,11 @@ jobs:
       # morning line against another morning line — it never saw the T-90
       # inactive report, which is the biggest mover of a player's line.
       #
-      # 60 minutes, not hours: each pass costs 7 x remaining games, and there
-      # are 6-9 firings per kickoff window. A tight band means only the two or
-      # three that land inside it pay for props (~1,200 credits/month), while
-      # the earlier firings stay on the cheap lines-only path.
+      # 60 minutes, not hours: each pass costs 7 x remaining games, and the
+      # uniform grid puts 4 firings inside that band, so only those 4 pay for
+      # props while the rest stay on the cheap lines-only path.
       - name: Snapshot lines (props inside the final 60 min)
-        run: python nfl_fetch_odds.py --lines-only --only-if-kickoff-within 6
+        run: python nfl_fetch_odds.py --lines-only --only-if-kickoff-within 3
                                       --props-if-kickoff-within 60
 
       # --snapshot-only writes the Line Log (what closing-line capture reads to
