@@ -32,7 +32,12 @@ on:
     # contested :00 and :30, and are offset from the snapshot workflow's
     # :03/:18/:33/:48 so the two do not compete for the same scheduler slots.
     - cron: '7,22,37,52 11-23 * * *'
-  workflow_dispatch:        # manual trigger — bypasses the gate, see below
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Run the full routine even if today's has already completed"
+        type: boolean
+        default: false
 
 # Dense firings mean several can arrive while a run is still going, and this
 # one grades, rewrites Bet History and spends credits. Queue, never cancel: a
@@ -84,13 +89,23 @@ jobs:
       # output, not a run record, so a run that crashed halfway leaves no rows
       # and is correctly retried by the next firing. See nfl_daily_gate.py.
       #
-      # A manual run bypasses it on purpose: workflow_dispatch means a human
-      # explicitly asked for this to happen now.
+      # THE GATE APPLIES TO DISPATCHED RUNS TOO. Until 2026-11-29 this bypassed
+      # whenever github.event_name was 'workflow_dispatch', on the reasoning that
+      # a dispatch meant a human asking for it now. That stopped being true the
+      # moment an external pinger (apps_script/nfl_pinger.gs) became the primary
+      # trigger: GitHub delivered only ~2% of this repo's requested cron firings
+      # on 29 Nov (0 of ~21 for this workflow), so `schedule` cannot be relied on
+      # and the pinger dispatches instead. Bypassing on event name would then
+      # spend the full 80-credit props fetch on EVERY ping — roughly 20 pings a
+      # day is 1,600 credits/day against a 20,000/month plan shared with NBA.
+      # Only an explicit force=true bypasses now, which is a human ticking the
+      # box in the Actions UI. A schedule event leaves inputs.force empty, so the
+      # cron fallback also goes through the gate.
       - name: Decide whether today's run is still needed
         id: gate
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "manual run — bypassing the once-per-day gate" >&2
+          if [ "${{ inputs.force }}" = "true" ]; then
+            echo "forced run — bypassing the once-per-day gate" >&2
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             python nfl_daily_gate.py --target-hour 7 >> "$GITHUB_OUTPUT"
