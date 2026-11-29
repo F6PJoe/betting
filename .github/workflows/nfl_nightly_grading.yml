@@ -69,7 +69,7 @@ jobs:
       # declares numpy<2 / pandas<2, which has no wheels on newer Pythons.
       - name: Install dependencies
         run: pip install gspread google-auth requests python-dotenv tzdata
-                          nfl_data_py pandas appdirs fastparquet pdfplumber
+                          nfl_data_py pandas appdirs fastparquet
 
       - name: Write Google credentials
         run: echo '${{ secrets.GOOGLE_CREDENTIALS_JSON }}' > google_credentials.json

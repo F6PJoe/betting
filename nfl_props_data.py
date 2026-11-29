@@ -7,9 +7,9 @@ DFS tools the user already relies on for weekly research:
   - load_red_zone_splits()      ~ 4for4 red zone stats (passing/rushing/receiving)
   - load_player_shares()        ~ "Share Data" (snap/target/rush share)
 
-The one piece that ISN'T free-replaceable is the ESPN WR-CB shadow-coverage
-matchup sheet (individual defender assignments) — that needs a weekly human
-upload. load_wr_cb_matchups() reads whatever PDF is sitting at WR_CB_PDF_PATH.
+The ESPN WR-CB shadow-coverage sheet was the one input that needed a weekly
+human upload. It was retired on 2026-11-28 — pass-catcher projections now run
+on the position-group matchup and game script alone.
 
 Imported by nfl_analyze_edges.py; not meant to be run standalone.
 """
@@ -23,16 +23,9 @@ import nfl_data_py as nfl_data
 
 PBP_URL_TMPL = "https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_{season}.parquet"
 
-# Fixed location for the weekly WR-CB matchup upload — user always saves/
-# overwrites this same filename, so the script never has to guess which
-# week's file is current.
-WR_CB_PDF_PATH = os.path.join(os.path.dirname(__file__), "nfl_wr_cb_matchup_current.pdf")
-
-
 # ── Player name normalization ─────────────────────────────────────────────────
-# HARD REQUIREMENT, not a nicety. The organic projections sheet and the ESPN
-# WR-CB PDF carry NO player IDs, so those joins are name-only with no ID
-# fallback. Real collisions confirmed in the user's own uploaded DFS files:
+# HARD REQUIREMENT, not a nicety. The projections sheet carries NO player IDs,
+# so that join is name-only with no ID fallback. Real collisions confirmed in the user's own uploaded DFS files:
 #   "Travis Etienne"  (4for4)  vs "Travis Etienne Jr." (Share Data)
 #   "Demario Douglas" (4for4)  vs "DeMario Douglas"    (Projections)
 # A bare .strip().lower() catches the second and silently misses the first.
@@ -353,122 +346,3 @@ def load_player_shares(season: int = 2025) -> dict:
         p["snap_pct"] = snap_lookup.get(pid)  # None if crosswalk/join unavailable
 
     return players
-
-
-# ── WR-CB shadow-coverage matchup (weekly manual upload) ──────────────────────
-# ESPN abbreviates five teams differently from nflverse. Normalised AT PARSE
-# TIME so every consumer sees nflverse codes — wr_cb_factor matches def_team
-# against the opponent by exact string, so without this ARI, BAL, CLE, HOU and
-# LA would silently never match and a quarter of the league would get no WR-CB
-# adjustment with nothing reporting a problem. Derived by diffing the two code
-# sets on the Week 2 full-slate sheet, not guessed: those five are the entire
-# difference, and each maps unambiguously.
-WR_CB_TEAM_ALIASES = {
-    "ARZ": "ARI", "BLT": "BAL", "CLV": "CLE", "HST": "HOU", "LAR": "LA",
-}
-
-
-def load_wr_cb_matchups(pdf_path: str = WR_CB_PDF_PATH) -> list[dict]:
-    """
-    Parse the weekly ESPN WR-CB matchup PDF the user uploads. This is the one
-    input with no free equivalent — individual defender assignment/shadow-
-    coverage detection isn't in any public data source.
-
-    Returns [] if the file isn't present yet (e.g. off-season, or user hasn't
-    uploaded this week's copy) — callers should treat this as "no shadow-
-    coverage data available" and fall back to load_defense_vs_position().
-
-    Uses word-position reconstruction rather than pdfplumber's table
-    detection — the PDF's colored matchup-grade boxes and merged cells
-    confuse straight table extraction (verified: extract_table() mangled
-    the real Week 22 sample into 3 garbage rows). Bucketing words by x0
-    position against the header row's column boundaries is far more robust
-    and should survive minor template tweaks.
-
-    NOTE: built against the Week 22 sample PDF's exact column layout (OFF
-    team/Receiver/Pos/Proj Tgt%/Ht/Wt/LWR/Slot/RWR/Rt/T-R/F-R/[matchup]T-R/
-    F-R/DEF team/Z%/Defender/Pos/Ht/Wt/RCB/Slot/LCB/[snap]Rt/T-R/F-R/
-    [coverage]Rt/T-R/F-R). If ESPN changes the template, this will need
-    adjusting — flag immediately if a weekly upload parses to 0 rows.
-
-    Returns one dict per OFFENSIVE receiver row (the DEF-side columns are
-    folded into the same row as that receiver's matchup), with keys:
-    off_team, receiver, receiver_pos, proj_tgt_pct, routes,
-    matchup_tr_pct, matchup_fr, def_team, defender, defender_pos.
-    """
-    if not os.path.exists(pdf_path):
-        return []
-
-    try:
-        import pdfplumber
-    except ImportError:
-        print("  [warn] pdfplumber not installed — cannot parse WR-CB matchup PDF")
-        return []
-
-    # Column boundaries in reading order, keyed by the label(s) that appear
-    # in the header row at that x-position (see NOTE above for full layout).
-    COLUMNS = [
-        ("off_team", 0), ("receiver", 40), ("receiver_pos", 101),
-        ("proj_tgt_pct", 112), ("ht", 145), ("wt", 156),
-        ("lwr_pct", 162), ("slot_pct", 179), ("rwr_pct", 193),
-        ("routes", 209), ("tr_pct", 219), ("fr", 233),
-        ("matchup_tr_pct", 253), ("matchup_fr", 267),
-        ("def_team", 291), ("z_pct", 307), ("defender", 320),
-        ("defender_pos", 392), ("def_ht", 411), ("def_wt", 426),
-        ("rcb_pct", 435), ("def_slot_pct", 451), ("lcb_pct", 466),
-        ("snap_routes", 482), ("snap_tr_pct", 493), ("snap_fr", 505),
-        ("cov_routes", 518), ("cov_tr_pct", 530), ("cov_fr", 542),
-    ]
-    bounds = [c[1] for c in COLUMNS]
-    names = [c[0] for c in COLUMNS]
-
-    def _bucket_row(words):
-        d = {n: [] for n in names}
-        for w in words:
-            idx = 0
-            for i, b in enumerate(bounds):
-                if w["x0"] >= b:
-                    idx = i
-            d[names[idx]].append(w["text"])
-        return {k: " ".join(v) for k, v in d.items()}
-
-    rows = []
-    with pdfplumber.open(pdf_path) as pdf:
-        for page in pdf.pages:
-            words = page.extract_words()
-            if not any(w["text"] == "Receiver" for w in words):
-                continue  # not a matchup-table page (e.g. the EPA summary page)
-            line_groups = {}
-            for w in words:
-                line_groups.setdefault(round(w["top"]), []).append(w)
-            for top in sorted(line_groups):
-                line = sorted(line_groups[top], key=lambda w: w["x0"])
-                first_word = line[0]["text"]
-                # Skip header/key/legend lines — data rows start with a team code
-                if first_word in ("OFF", "Key:", "Wide", "Week", "Matchup") or len(first_word) > 4:
-                    continue
-                if not first_word.isupper() or not first_word.isalpha():
-                    continue
-                d = _bucket_row(line)
-                if d.get("receiver") and d.get("defender"):
-                    for col in ("off_team", "def_team"):
-                        t = str(d.get(col) or "").strip().upper()
-                        d[col] = WR_CB_TEAM_ALIASES.get(t, t)
-                    rows.append(d)
-
-    # Carry THIS SHEET's own league-average allowed F/R on every row. The sheet
-    # re-derives its league averages weekly (0.650 pre-season vs 0.670 after
-    # Week 1), so a hardcoded constant would drift; and the shrinkage in
-    # wr_cb_factor needs a baseline to shrink toward. Attached to each row so
-    # the function signature stays unchanged.
-    frs = []
-    for r in rows:
-        try:
-            frs.append(float(r.get("cov_fr")))
-        except (TypeError, ValueError):
-            pass
-    if frs:
-        league_fr = sum(frs) / len(frs)
-        for r in rows:
-            r["_league_fr"] = league_fr
-    return rows

@@ -19,7 +19,6 @@ Data sources, all free:
   - nfl_props_data.load_red_zone_splits()     -> TD context
   - nfl_props_data.load_player_shares()       -> role/volume context
   - nfl_analyze_edges.project_game_score()    -> game script
-  - nfl_props_data.load_wr_cb_matchups()      -> weekly ESPN shadow-coverage PDF
 """
 
 import math
@@ -188,103 +187,23 @@ SCRIPT_FACTOR_CAP = 0.20   # clamp to [0.80, 1.20]
 # for the share of scoring that comes from field goals.
 POINTS_PER_OFFENSIVE_TD = 9.6
 
-# ── WR-CB matchup (weekly ESPN PDF) ──────────────────────────────────────────
+# ── WR-CB shadow coverage: RETIRED 2026-11-28 ────────────────────────────────
 #
-# *** PROVISIONAL — DERIVED FROM ONE 6-ROW SUPER BOWL SHEET (NE@SEA only). ***
-# Re-verify against the FIRST full-slate regular-season sheet before trusting
-# any of it. See the RE-VERIFY checklist at the bottom of this block.
+# The weekly ESPN WR-CB matchup PDF is no longer supplied, so pass-catcher
+# projections now run on the position-group matchup (defense-vs-position) and
+# game script alone. Removing it changed no output: wr_cb_factor only applied
+# when a row matched BOTH the receiver and that week's opponent, and the sheet
+# had been stale for weeks (0 of 96 rows matched Week 12 games), so the factor
+# was already returning a neutral 1.0 for every player.
 #
-# FORMULA SOLVED 2026-08-12 from the sheet's own key + its six real matchup
-# rows, confirmed 6/6 within rounding:
-#
-#     Matchup = (receiver's rate - league avg) + (defender's allowed - league avg)
-#
-# Units are the SAME as the underlying stat — percentage POINTS for T/R, and
-# fantasy-points-per-route for F/R. (An earlier guess that it was a percent
-# CHANGE was wrong.) Solving the six rows pins the two league averages:
-#     receiver F/R  ~ 0.37     allowed F/R  ~ 0.28
-#     receiver T/R  ~ 20.0%    allowed T/R  ~ 18.5%
-#
-# CRITICAL: that headline number DOUBLE-COUNTS the receiver's own quality,
-# which our organic baseline already encodes. Smith-Njigba's eye-catching
-# "+19%" vs Christian Gonzalez is almost entirely JSN being good — Gonzalez
-# sits exactly at league average in F/R allowed, so the true defender-specific
-# signal there is ZERO. Applying ESPN's number directly would double-count.
-# We therefore use ONLY the defender half.
-#
-# We also weight by how often the two actually line up, from the route
-# alignment splits (offense's LEFT faces defense's RIGHT):
-#     exposure = LWR*RCB + Slot*SlotCB + RWR*LCB
-# so a slot corner only moves a slot receiver's projection, not a boundary
-# receiver's. Cooper Kupp vs Marcus Jones (89% slot, 0.37 allowed) comes out
-# +14%; Mack Hollins vs Tariq Woolen (0.22 allowed) comes out -8%.
-#
-# F/R rather than T/R is the driver on purpose: T/R allowed is confounded by
-# target-magnet effects (a shadow corner who follows WR1s shows a high allowed
-# target rate simply because WR1s draw targets), while F/R is a cleaner
-# efficiency measure.
-LEAGUE_AVG_ALLOWED_FR = 0.28   # fallback; the sheet's own weekly mean is preferred
-WR_CB_MAX_ADJ = 0.15   # generous vs. the old sign-only hack; observed range was -8%..+14%
-
-# ── Small-sample shrinkage on the defender's allowed rate ────────────────────
-# MEASURED 2026-09-21, and the reason this input is not simply switched on.
-#
-# The sheet changes what it means mid-season. Pre-season it carries each
-# defender's FULL PRIOR SEASON (~386 coverage routes, allowed F/R sd 0.068);
-# once games are played it switches to SEASON-TO-DATE, so in September each
-# number rests on one game (~28 routes, sd 0.221). Same column, wildly
-# different reliability, and nothing in the sheet says so.
-#
-# Those two sheets measure the SAME 77 defenders, which is a direct reliability
-# test: correlation between a defender's one-game number and his own full-season
-# number is -0.12. A one-game allowed F/R carries no usable signal at all.
-#
-# Splitting the variance (observed = true + noise/n) over those two samples:
-#   noise variance   1.335        true between-defender variance  0.0012
-#   -> k = noise/true = ~1,145 routes, rounded to 1,100 below.
-# Weight on the observed number is routes/(routes + k):
-#   28 routes (one game)      3%      386 routes (a full season)   26%
-# So in September the factor sits near neutral and earns influence only as real
-# coverage volume accumulates, which is exactly the intent.
-#
-# THAT 26% CEILING IS NOT A BUG. It says most of the spread between defenders
-# in allowed F/R is noise even across a full season (true sd ~0.034 against an
-# observed 0.068) — consistent with the known confound that this stat barely
-# separates good corners from bad, since a corner who travels with WR1s is
-# measured against the league's best receivers. Do NOT raise this to make the
-# adjustment "do more"; re-derive it from a fresh reliability test instead.
-WR_CB_SHRINK_ROUTES = 1100
-
-# LIMITATION: the sheet's key says 'S' marks projected SHADOW coverage, but in
-# the parsed text 'S' is the alignment code for slot (the L/S/R pairing across
-# the table confirms it), so shadow is presumably marked by colour/bold, which
-# text extraction loses. In a true shadow game the defender follows the
-# receiver, so historical alignment understates exposure and this adjustment is
-# too conservative. ASK THE USER whether shadow games are flagged in a way we
-# can detect; if so, push exposure toward 1.0 for those pairings.
-#
-# CONFOUND — allowed F/R is NOT clean defender quality. Christian Gonzalez was
-# one of the best CBs in the league in 2025 yet grades exactly league-average
-# here (0.28 allowed F/R). The reason is opponent quality: a corner who travels
-# with WR1s is measured against the best receivers in the league, while a lesser
-# corner drawing WR3s looks better than he is. So this adjustment systematically
-# UNDER-penalises elite corners and OVER-penalises weak ones. Not correctable
-# from a single game's data — test it on the first full-slate sheet by checking
-# whether a defender's allowed F/R tracks the quality of receivers he faced.
-# Until then the exposure weighting keeps the magnitude modest (observed range
-# -8% to +14%), which is the right posture for a signal we know is biased.
-#
-# ── RE-VERIFY ON THE FIRST FULL-SLATE REGULAR-SEASON SHEET ───────────────────
-#   1. Does the formula still hold with ~80 rows instead of 6? (6/6 on a single
-#      game is suggestive, not conclusive.)
-#   2. Re-solve the four league-average constants by regression across the full
-#      slate rather than from six rows — 0.37 / 0.28 / 20.0% / 18.5% are the
-#      numbers most likely to move.
-#   3. Does the PARSER survive a multi-game, multi-page layout? It was built
-#      against a single-game 6-row page; column x-positions and pagination may
-#      differ. A non-empty sheet parsing to 0 rows means the layout changed.
-#   4. Is shadow coverage detectable in the text? (See limitation above.)
-#   5. Check the opponent-quality confound above.
+# Worth knowing before anyone reintroduces a defender-level input: the analysis
+# this block used to hold found the signal was mostly noise. A defender's
+# allowed fantasy-points-per-route correlated -0.12 with his own full-season
+# number, and splitting the variance put the weight on the observed value at
+# routes/(routes+1100) -- about 3% on one game and 26% on a full season. It is
+# also confounded: a corner who travels with WR1s is measured against the
+# league's best receivers, so the stat under-penalises elite corners. The full
+# derivation is in git history at nfl_props_model.py before this commit.
 
 # Organic sheet uses the "LAR" abbreviation for the Rams; nflverse (and
 # therefore every other table in this model) uses "LA".
@@ -419,69 +338,6 @@ def script_factor(proj_team_score: float, team_baseline_ppg: float) -> float:
     return max(1 - SCRIPT_FACTOR_CAP, min(1 + SCRIPT_FACTOR_CAP, f))
 
 
-def wr_cb_factor(player_name: str, opponent: str, wr_cb_rows: list) -> tuple[float, str]:
-    """
-    Shadow-coverage adjustment from the weekly ESPN PDF.
-    Returns (multiplier, human-readable note). Neutral if the player isn't in
-    this week's sheet (it only covers a handful of tracked matchups).
-
-    MUST match on opponent as well as player. The PDF describes ONE specific
-    game — a bug caught in testing had Smith-Njigba carrying his "vs Christian
-    Gonzalez" (NE) adjustment into games against ARI/WAS/LAC/SF, because the
-    lookup keyed on receiver name alone.
-    """
-    if not wr_cb_rows or not opponent:
-        return 1.0, ""
-    key = props_data.normalize_name(player_name)
-    for row in wr_cb_rows:
-        if props_data.normalize_name(row.get("receiver", "")) != key:
-            continue
-        if (row.get("def_team") or "").strip().upper() != opponent.strip().upper():
-            continue
-        def _pct(v):
-            try:
-                return float(str(v).replace("%", "").strip()) / 100.0
-            except (ValueError, AttributeError):
-                return 0.0
-
-        try:
-            def_fr = float(row.get("cov_fr"))
-        except (TypeError, ValueError):
-            return 1.0, ""
-
-        # Shrink toward the league average by how many coverage routes actually
-        # back this number — see WR_CB_SHRINK_ROUTES. The baseline is the
-        # SHEET'S OWN mean where available rather than a hardcoded constant,
-        # because the sheet re-derives its league averages every week (measured:
-        # 0.650 pre-season vs 0.670 after Week 1).
-        league_fr = row.get("_league_fr") or LEAGUE_AVG_ALLOWED_FR
-        try:
-            routes = float(row.get("cov_routes") or 0)
-        except (TypeError, ValueError):
-            routes = 0.0
-        weight = routes / (routes + WR_CB_SHRINK_ROUTES)
-        def_fr = weight * def_fr + (1 - weight) * league_fr
-
-        # How often these two actually face each other. Offense's left side
-        # lines up against the defense's right, hence LWR<->RCB / RWR<->LCB.
-        exposure = (_pct(row.get("lwr_pct")) * _pct(row.get("rcb_pct"))
-                    + _pct(row.get("slot_pct")) * _pct(row.get("def_slot_pct"))
-                    + _pct(row.get("rwr_pct")) * _pct(row.get("lcb_pct")))
-        if exposure <= 0:
-            return 1.0, ""
-
-        # Defender half of ESPN's matchup formula only — the receiver half is
-        # already in our baseline (see the block comment above).
-        defender_delta = (def_fr - league_fr) / league_fr
-        adj = max(-WR_CB_MAX_ADJ, min(WR_CB_MAX_ADJ, exposure * defender_delta))
-        defender = row.get("defender", "?")
-        return 1.0 + adj, (f"vs {defender} ({exposure*100:.0f}% of routes, "
-                           f"{def_fr:.2f} F/R allowed, {weight*100:.0f}% weight "
-                           f"on {routes:.0f} routes) {adj*100:+.1f}%")
-    return 1.0, ""
-
-
-# ── Red zone context ──────────────────────────────────────────────────────────
 def red_zone_note(pid: str, rz: dict) -> str:
     """
     Human-readable red-zone context for the sheet. Not a projection input in
@@ -501,13 +357,11 @@ def red_zone_note(pid: str, rz: dict) -> str:
 
 # ── Core projection ───────────────────────────────────────────────────────────
 def project_player_props(baseline: dict, opponent: str, proj_team_score: float,
-                         team_baseline_ppg: float, dvp: dict, rz: dict,
-                         wr_cb_rows: list) -> dict:
+                         team_baseline_ppg: float, dvp: dict, rz: dict) -> dict:
     """
     Project every applicable prop category for one player in one game.
 
     projection = per-game baseline x script_factor x matchup_factor
-    and, for pass-catchers, x wr_cb_factor.
 
     The baseline arrives PER GAME from the weekly sheet (see
     load_organic_baselines), so there is no games-played divisor any more.
@@ -516,15 +370,12 @@ def project_player_props(baseline: dict, opponent: str, proj_team_score: float,
     """
     pos = baseline["position"]
     script = script_factor(proj_team_score, team_baseline_ppg)
-    wr_cb_mult, wr_cb_note = (wr_cb_factor(baseline["name"], opponent, wr_cb_rows)
-                              if pos in ("WR", "TE") else (1.0, ""))
 
     out = {
         "name": baseline["name"], "team": baseline["team"], "position": pos,
         "player_id": baseline["player_id"], "id_resolved": baseline["id_resolved"],
         "opponent": opponent,
         "script_factor": round(script, 3),
-        "wr_cb_note": wr_cb_note,
         "rz_note": red_zone_note(baseline["player_id"], rz) if baseline["player_id"] else "",
         "props": {},
     }
@@ -553,8 +404,6 @@ def project_player_props(baseline: dict, opponent: str, proj_team_score: float,
         # the real one against the posted lines every run.
         base = per_game / PROP_CALIBRATION.get(prop, 1.0)
         value = base * script * mf
-        if prop in ("rec_yds", "receptions"):
-            value *= wr_cb_mult
 
         out["props"][prop] = {
             "projection": round(value, 1),
@@ -579,8 +428,6 @@ def project_player_props(baseline: dict, opponent: str, proj_team_score: float,
 
         # game_tds is already this game's expected TDs, so it IS lambda.
         lam = game_tds * script * td_mf
-        if pos in ("WR", "TE"):
-            lam *= wr_cb_mult
         out["props"]["anytime_td"] = {
             "projection": round(1 - math.exp(-lam), 4),  # probability, not a count
             "baseline_per_game": round(game_tds, 3),
@@ -1082,18 +929,13 @@ def project_slate(gc, games_by_id: dict, team_stats: dict, rest_lookup: dict,
     Project every skill player on both sides of every game on the slate.
 
     Returns (projections, diagnostics). Diagnostics carries the counts that
-    matter for trusting the run — how many players failed to resolve to an id,
-    and whether the WR-CB PDF actually parsed.
+    matter for trusting the run — how many players failed to resolve to an id.
     """
     print("  Loading matchup data (defense-vs-position, red zone, shares) ...")
     dvp = props_data.load_defense_vs_position(season)
     rz = props_data.load_red_zone_splits(season)
     name_map = props_data.build_name_to_id()
     ambiguous = name_map.pop("_ambiguous", {})
-
-    wr_cb_rows = props_data.load_wr_cb_matchups()
-    print(f"  WR-CB matchup rows: {len(wr_cb_rows)}"
-          + ("" if wr_cb_rows else "  (no weekly PDF present — using position-group matchups only)"))
 
     # Who each team actually plays on THIS slate, so a projection row carrying
     # last week's opponent can be spotted and skipped rather than silently used.
@@ -1130,7 +972,7 @@ def project_slate(gc, games_by_id: dict, team_stats: dict, rest_lookup: dict,
             baseline_ppg = team_stats.get(team, {}).get("off_rating")
             for b in by_team.get(team, []):
                 p = project_player_props(b, opp, team_score, baseline_ppg,
-                                         dvp, rz, wr_cb_rows)
+                                         dvp, rz)
                 p["game_id"] = game_id
                 p["game"] = f"{g['away_team']} @ {g['home_team']}"
                 p["commence_time"] = g.get("commence_time", "")
@@ -1141,6 +983,5 @@ def project_slate(gc, games_by_id: dict, team_stats: dict, rest_lookup: dict,
         "players_projected": len(projections),
         "unresolved_names": unresolved,
         "ambiguous_names": ambiguous,
-        "wr_cb_rows": len(wr_cb_rows),
     }
     return projections, diagnostics
