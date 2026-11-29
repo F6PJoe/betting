@@ -48,6 +48,7 @@ day and the log grows all season.
 
 import argparse
 import sys
+import time
 from datetime import datetime
 
 import nfl_analyze_edges as edges
@@ -67,6 +68,10 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--target-hour", type=int, default=7,
                     help="local hour the run is wanted at or after (default 7)")
+    ap.add_argument("--wait-minutes", type=int, default=0,
+                    help="when it is too early, hold the job open for up to "
+                         "this long waiting for the target hour instead of "
+                         "exiting (default 0 = exit immediately)")
     args = ap.parse_args()
 
     now = datetime.now()          # TZ=America/New_York is set by the workflow
@@ -74,11 +79,35 @@ def main() -> int:
     print(f"local time {now:%Y-%m-%d %H:%M} (target hour {args.target_hour})",
           file=sys.stderr)
 
-    if now.hour < args.target_hour:
-        print(f"  too early — waiting for {args.target_hour}:00 local",
-              file=sys.stderr)
-        print("run=false")
-        return 0
+    # WAIT RATHER THAN DISCARD (2026-11-29).
+    #
+    # Exiting on "too early" assumed another firing would arrive at a better
+    # time. On this repo most firings never arrive at all — the morning
+    # workflow was delivered 0 of ~21 requested firings on 29 Nov — so throwing
+    # away the one that did come can cost the whole day's product run. Holding
+    # the job open instead means ANY firing in the cron's band produces a
+    # punctual run: one at 06:07 ET waits 53 minutes and runs at 07:00, one at
+    # 10:07 ET finds itself already past the target and runs immediately.
+    #
+    # That is the whole reason the cron can now be sparse. It is also why the
+    # wait is bounded: a job held open for hours is a runner held open for
+    # hours, and the cron's earliest firing is only ~53 min before the target.
+    waited = 0
+    while now.hour < args.target_hour:
+        remaining = args.wait_minutes - waited
+        if remaining <= 0:
+            print(f"  too early — waiting for {args.target_hour}:00 local"
+                  f" (wait budget {args.wait_minutes} min exhausted)",
+                  file=sys.stderr)
+            print("run=false")
+            return 0
+        nap = min(5, remaining)
+        print(f"  too early at {now:%H:%M} — holding {nap} min for "
+              f"{args.target_hour}:00 local", file=sys.stderr)
+        time.sleep(nap * 60)
+        waited += nap
+        now = datetime.now()
+        today = now.strftime("%Y-%m-%d")
 
     try:
         n = already_ran_today(edges.get_client(), today)

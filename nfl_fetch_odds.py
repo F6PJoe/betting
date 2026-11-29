@@ -287,39 +287,17 @@ def main():
 
     mins_to_kick = None
     if within is not None or props_within_min is not None:
+        # The kickoff rule lives in ONE place: nfl_schedule. It was inline here
+        # until 2026-11-29, when nfl_snapshot_loop.py became a second caller
+        # that has to agree with it exactly. See that function's docstring for
+        # the two bugs this duplication has already caused — including the
+        # hardcoded -04:00 that survived the 1 Nov DST change and computed every
+        # kickoff an hour early for four weeks.
         import nfl_schedule as _nfl    # see nfl_schedule.py (2026-11-28)
-        from zoneinfo import ZoneInfo
-        sched = _nfl.import_schedules([2026])
-        sched = sched[sched["game_type"] == "REG"]
-        now = datetime.now(timezone.utc)
-        soonest = None
-        # The schedule's gametime is Eastern WALL CLOCK, so it must be read in
-        # America/New_York, not at a fixed offset.
-        #
-        # This was hardcoded to -04:00 (EDT) and the clocks went back on 1 Nov,
-        # so from then until 2026-11-28 every kickoff was computed ONE HOUR
-        # EARLY. The cron grid was rebuilt for EST at the time and this was
-        # missed. It did not stop anything -- it shifted the prop window: for a
-        # 1 PM ET game the guard believed kickoff was 17:00 UTC instead of
-        # 18:00, so --props-if-kickoff-within 60 ran from real T-120 to T-60
-        # and then went quiet, making the last prop refresh ~T-60 instead of
-        # ~T-10. Still after the T-90 inactive report, so the closing prices
-        # were usable, just an hour staler than designed.
-        #
-        # ZoneInfo handles every date and every future season without a table.
-        et = ZoneInfo("America/New_York")
-        for _, g in sched.iterrows():
-            try:
-                ko = datetime.fromisoformat(
-                    f"{g['gameday']}T{g['gametime']}:00").replace(tzinfo=et)
-            except (ValueError, TypeError):
-                continue
-            if ko > now and (soonest is None or ko < soonest):
-                soonest = ko
-        if soonest is None:
+        mins_to_kick = _nfl.minutes_to_next_kickoff(2026)
+        if mins_to_kick is None:
             print("No upcoming scheduled games — nothing to snapshot.")
             return
-        mins_to_kick = (soonest - now).total_seconds() / 60
         if within is not None and mins_to_kick / 60 > within:
             print(f"Next kickoff is {mins_to_kick/60:.1f}h away (> {within}h) — "
                   f"skipping, 0 credits spent.")

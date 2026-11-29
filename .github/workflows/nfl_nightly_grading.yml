@@ -49,10 +49,22 @@ on:
     # whenever PFR finally publishes snap counts, the next pass is at most an
     # hour away instead of a day.
     #
-    # :11 avoids the contested :00 and :30, and is offset from the snapshot
-    # workflow (:03/:18/:33/:48) and the morning routine (:07/:22/:37/:52) so
-    # the three do not compete for the same scheduler slots.
-    - cron: '11 * * * *'
+    # EVERY THREE HOURS, not hourly (2026-11-29). Hourly was delivered 1 of ~13
+    # requested firings; across all three workflows we asked GitHub for ~216
+    # firings a day and were served ~2, where the previous ~34 a day had been
+    # served ~30. Asking less appears to be what restores delivery, so the
+    # three workflows now request ~40 a day between them.
+    #
+    # Three-hourly is enough because grading is not the only thing that grades:
+    # the morning routine's first step is a full grading pass, and the snapshot
+    # loop captures closing lines all through a slate. This is the top-up that
+    # catches finals landing overnight, and a full lookback means a missed pass
+    # costs nothing but latency.
+    #
+    # :41 avoids the contested :00 and :30, and is offset from the snapshot
+    # workflow (:17) and the morning routine (:47) so the three do not compete
+    # for the same scheduler slots.
+    - cron: '41 */3 * * *'
   workflow_dispatch:
 
 # Never let two grading runs overlap — both rewrite Bet History, and a

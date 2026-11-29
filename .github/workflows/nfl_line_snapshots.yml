@@ -60,17 +60,37 @@ on:
   # uniform lag from 0 to 600 minutes. The old grid's guarantee held only up
   # to 349 and depended on lag being near its historical median.
   #
-  # :03 :18 :33 :48 — 15-minute spacing, skipping :00 and :30, which measured
-  # as the most contested minutes on GitHub's scheduler.
+  # WHY THE UNIFORM 15-MINUTE GRID IS ALSO GONE (2026-11-29)
+  # Everything above is still true about PLACEMENT, and the uniform cron did
+  # fix the lag. It just revealed that placement was never the binding
+  # constraint. Over the 13.9 hours after it went live GitHub delivered 1 of
+  # the ~55 firings it asked for; the morning workflow got 0 of ~21 and
+  # grading 1 of ~13. All three were active, nothing was queued or cancelled,
+  # and the two firings that did arrive were punctual (11:03Z for a :03 cron).
+  # Meanwhile the old sparse grid had delivered ~30 snapshot runs in the
+  # preceding 22 hours. Asking 15x more often got 15x fewer, which points at a
+  # per-repo rate limit rather than load.
   #
-  # COST. 98 firings a day, but only ~9.9 do any work: the rest exit free on
-  # the kickoff guard, and an empty Odds API response costs 0 credits. Actions
-  # minutes are free on a public repo. Simulated over the rest of the season:
-  # ~7,679 credits per 30 days against the 20,000 plan (November used 6,570),
-  # with --only-if-kickoff-within 3. Widening that guard back to 6 roughly
-  # doubles the spend and buys nothing — the 3-hour window already contains
-  # the T-90 inactive report, which is the line worth measuring.
-    - cron: '3,18,33,48 * * * *'
+  # The real cost: Sunday 29 Nov reached 11:27 ET with no morning run and its
+  # last snapshot from Friday 15:27 — 144 bets two days stale, every one about
+  # to get a Closing Line off a 45-hour-old price.
+  #
+  # So this no longer tries to win by firing often. nfl_snapshot_loop.py keeps
+  # ONE firing alive, snapshotting every 15 minutes while a game is close, so a
+  # single delivered firing covers a whole kickoff window and the day needs ~3
+  # rather than ~96. The cron is back to roughly the rate that demonstrably got
+  # delivered (~24/day vs the old ~31), on the assumption that asking less is
+  # what restores delivery. If the limit turns out to be a fixed daily ration
+  # instead, this still works — the loop is what makes each firing count.
+  #
+  # :17 — off :00 and :30, which measured as the most contested minutes, and
+  # off the other two workflows' minutes so the three do not compete.
+  #
+  # COST is unchanged, because it was never set by the cron: the loop's own
+  # --act-within and the fetcher's --only-if-kickoff-within 3 decide when
+  # anything is spent, and out-of-window passes cost 0 credits. Actions minutes
+  # are free on a public repo.
+    - cron: '17 * * * *'
 
   workflow_dispatch:
 
@@ -84,7 +104,11 @@ env:
 jobs:
   snapshot:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Long, because this job no longer does one snapshot and exit — it loops for
+    # as long as a kickoff is close. GitHub's hard ceiling for a job is 360
+    # minutes; the loop's own --max-minutes 320 stops it before this does, so
+    # hitting this timeout means the loop itself hung and the run SHOULD go red.
+    timeout-minutes: 350
 
     steps:
       - name: Checkout code
@@ -126,19 +150,22 @@ jobs:
       # morning line against another morning line — it never saw the T-90
       # inactive report, which is the biggest mover of a player's line.
       #
-      # 60 minutes, not hours: each pass costs 7 x remaining games, and the
-      # uniform grid puts 4 firings inside that band, so only those 4 pay for
-      # props while the rest stay on the cheap lines-only path.
-      - name: Snapshot lines (props inside the final 60 min)
-        run: python nfl_fetch_odds.py --lines-only --only-if-kickoff-within 3
-                                      --props-if-kickoff-within 60
-
-      # --snapshot-only writes the Line Log (what closing-line capture reads to
-      # find "the last snapshot strictly before kickoff") and captures closing
-      # lines for anything that kicked off since the last run — and skips the
-      # projection engine entirely. A full run here would re-download a season
-      # of play-by-play on every one of Sunday's ~18 firings, and would freeze
-      # new Bet History entry lines at arbitrary mid-afternoon moments instead
-      # of at the morning read. Measured: ~9s vs minutes.
-      - name: Log lines + capture closing/CLV
-        run: python nfl_analyze_edges.py --snapshot-only
+      # 60 minutes, not hours: each pass costs 7 x remaining games, so only the
+      # passes inside that band pay for props while the rest stay on the cheap
+      # lines-only path.
+      #
+      # BOTH of those commands now live in nfl_snapshot_loop.py rather than in
+      # two YAML steps, because they have to run repeatedly inside one job. The
+      # second one, nfl_analyze_edges.py --snapshot-only, writes the Line Log —
+      # what closing-line capture reads to find "the last snapshot strictly
+      # before kickoff" — and captures closing lines for anything that kicked
+      # off since the last pass, while skipping the projection engine entirely.
+      # A full run here would re-download a season of play-by-play every pass
+      # and would freeze new Bet History entry lines at arbitrary mid-afternoon
+      # moments instead of at the morning read. Measured: ~9s vs minutes.
+      #
+      # The loop exits as soon as no kickoff is within 7 hours, so this costs
+      # nothing on a Tuesday. See that file's header for why it must not simply
+      # sleep for the full six hours every time.
+      - name: Snapshot loop (props inside the final 60 min)
+        run: python nfl_snapshot_loop.py --interval 15 --max-minutes 320

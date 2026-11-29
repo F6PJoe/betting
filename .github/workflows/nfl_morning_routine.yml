@@ -25,13 +25,24 @@ on:
     # whichever firing GitHub delivers first do the work — the same reasoning
     # that replaced the aimed snapshot grid in nfl_line_snapshots.yml.
     #
-    # Hours 11-23 UTC, with the gate's --target-hour 7 deciding what is "too
-    # early" in LOCAL time, so this needs no DST edit: in EST the 11:07Z firing
-    # is 6:07 AM and gets skipped, making 12:07Z (7:07 AM) the first to run; in
-    # EDT 11:07Z is 7:07 AM and runs. Minutes :07/:22/:37/:52 avoid the
-    # contested :00 and :30, and are offset from the snapshot workflow's
-    # :03/:18/:33/:48 so the two do not compete for the same scheduler slots.
-    - cron: '7,22,37,52 11-23 * * *'
+    # SPARSE AGAIN (2026-11-29), because dense did not work. Over the 13.9
+    # hours after the 4-an-hour version went live GitHub delivered 0 of the ~21
+    # firings it asked for, and Sunday's slate reached 11:27 ET with no morning
+    # run at all. The old sparse schedule, by contrast, was delivered — just
+    # hours late. Asking more often appears to get us rate-limited, not served.
+    #
+    # So the fix moved into the gate instead: --wait-minutes holds the job open
+    # until the target hour rather than discarding a firing for being early.
+    # ANY firing in this band therefore produces a punctual run — one at
+    # 06:47 ET waits 13 minutes and runs at 07:00, one at 10:47 ET runs
+    # immediately. That is what makes 8 requests a day enough: we need one of
+    # them to land, not a specific one.
+    #
+    # Hours 11-18 UTC is 06:00-13:00 ET in EST and 07:00-14:00 in EDT, and the
+    # gate decides "too early" in LOCAL time, so this needs no DST edit.
+    # Minute :47 avoids the contested :00 and :30 and is offset from the
+    # snapshot workflow's :17 and grading's :41.
+    - cron: '47 11-18 * * *'
   workflow_dispatch:
     inputs:
       force:
@@ -53,7 +64,10 @@ env:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 25    # longer than MLB: nflverse pulls a season of play-by-play
+    # 25 for the work (longer than MLB: nflverse pulls a season of play-by-play)
+    # plus the gate's 75-minute wait budget, plus slack. Hitting this means the
+    # gate hung rather than waited, and the run SHOULD go red.
+    timeout-minutes: 120
 
     steps:
       - name: Checkout code
@@ -108,7 +122,8 @@ jobs:
             echo "forced run — bypassing the once-per-day gate" >&2
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
-            python nfl_daily_gate.py --target-hour 7 >> "$GITHUB_OUTPUT"
+            python nfl_daily_gate.py --target-hour 7 --wait-minutes 75 \
+              >> "$GITHUB_OUTPUT"
           fi
 
       # Grading runs FIRST and backfills — it grades every ungraded row that has

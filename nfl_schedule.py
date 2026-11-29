@@ -27,6 +27,8 @@ DataFrame filtered to those seasons, with the same columns. Drop-in.
 """
 
 import io
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
@@ -83,6 +85,50 @@ def import_schedules(years) -> pd.DataFrame:
         raise ValueError("Data not available before 1999.")
     df = _fetch()
     return df[df["season"].isin(list(years))]
+
+
+def minutes_to_next_kickoff(season: int = 2026, now: datetime | None = None):
+    """Minutes until the next scheduled REG kickoff, or None if none remain.
+
+    ONE implementation of the kickoff rule, on purpose. This lived inline in
+    nfl_fetch_odds.py until 2026-11-29 and now has a second caller in
+    nfl_snapshot_loop.py, which has to agree with it exactly — the model has
+    already been bitten twice by this rule existing in two places:
+
+      - the offset was hardcoded to -04:00 and survived the 1 Nov DST change,
+        so for four weeks every kickoff was computed an hour early;
+      - SNAPSHOT_KICKOFF_WINDOW_H in nfl_analyze_edges.py has to be kept equal
+        to --only-if-kickoff-within in the workflow by hand, and when it was
+        larger that end re-logged odds the fetcher had declined to refresh,
+        writing a stale price under a fresh timestamp.
+
+    `gametime` in the schedule is Eastern WALL CLOCK, so it is read in
+    America/New_York rather than at a fixed offset. ZoneInfo handles every date
+    and every future season without a DST table.
+
+    FREE to call: kickoff times come from the schedule, never from the Odds
+    API, so nothing is spent deciding not to spend. The schedule itself is
+    cached per process (see _CACHE), which is what makes this cheap to call in
+    a loop — kickoff times do not move intraday.
+    """
+    now = now or datetime.now(timezone.utc)
+    sched = import_schedules([season])
+    sched = sched[sched["game_type"] == "REG"]
+    et = ZoneInfo("America/New_York")
+
+    soonest = None
+    for _, g in sched.iterrows():
+        try:
+            ko = datetime.fromisoformat(
+                f"{g['gameday']}T{g['gametime']}:00").replace(tzinfo=et)
+        except (ValueError, TypeError):
+            continue
+        if ko > now and (soonest is None or ko < soonest):
+            soonest = ko
+
+    if soonest is None:
+        return None
+    return (soonest - now).total_seconds() / 60
 
 
 if __name__ == "__main__":
