@@ -192,7 +192,7 @@ def audit(gc) -> list:
                "weekly manual upload; overwrite nfl_wr_cb_matchup_current.pdf")
     else:
         try:
-            import nfl_data_py as nfl_data
+            import nfl_schedule as nfl_data   # see nfl_schedule.py (2026-11-28)
             # Team codes are normalised to nflverse at parse time — see
             # props_data.WR_CB_TEAM_ALIASES. (An earlier guess at that mapping
             # here was wrong: the real differences are ARZ/BLT/CLV/HST/LAR.)

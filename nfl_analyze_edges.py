@@ -16,6 +16,10 @@ import os
 import sys
 
 import nfl_data_py as nfl_data
+# Schedules come from nfl_schedule, NOT nfl_data_py: its import_schedules()
+# reads habitatring.com, which 404'd on 2026-11-28 and took every workflow
+# down at once. Everything else in nfl_data_py is fine. See nfl_schedule.py.
+import nfl_schedule
 
 # ── Config ────────────────────────────────────────────────────────────────────
 NFL_SHEET_ID   = "1UPempH9iWF-DQFh5d26zjpft3-XLehp30PZPfE0tpsE"
@@ -370,7 +374,7 @@ def load_team_stats(prior_season: int = 2025, current_season: int = 2026) -> dic
     Returns {team_abbr: {"off_rating": pts/gm, "def_rating": pts allowed/gm,
                           "games_prior": n, "games_current": n}}.
     """
-    sched = nfl_data.import_schedules([prior_season, current_season])
+    sched = nfl_schedule.import_schedules([prior_season, current_season])
     sched = sched[sched["game_type"] == "REG"]
 
     prior = sched[sched["season"] == prior_season]
@@ -582,7 +586,7 @@ def build_rest_lookup(current_season: int = 2026) -> dict:
     nflverse/habitatring schedule feed, which has rest days pre-computed for
     the full season (including future games — rest is just schedule math,
     no game results needed)."""
-    sched = nfl_data.import_schedules([current_season])
+    sched = nfl_schedule.import_schedules([current_season])
     lookup = {}
     for _, g in sched.iterrows():
         lookup[(g["home_team"], g["away_team"])] = {

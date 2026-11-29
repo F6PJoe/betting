@@ -27,7 +27,7 @@ import shutil
 import subprocess
 import sys
 
-import nfl_data_py as nfl_data
+import nfl_schedule as nfl_data   # schedules only — see nfl_schedule.py (2026-11-28)
 
 import nfl_props_data as props_data
 

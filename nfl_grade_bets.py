@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 
 import gspread
 import nfl_data_py as nfl_data
+import nfl_schedule          # schedules only — see nfl_schedule.py (2026-11-28)
 
 import nfl_analyze_edges as edges
 import nfl_bet_tracking as tracking
@@ -60,7 +61,7 @@ def american_payout(price) -> float | None:
 
 def load_final_scores(season: int = 2026) -> dict:
     """{(home_abbr, away_abbr): (home_score, away_score)} for completed games."""
-    s = nfl_data.import_schedules([season])
+    s = nfl_schedule.import_schedules([season])
     s = s[(s["game_type"] == "REG") & s["home_score"].notna()]
     return {(r["home_team"], r["away_team"]): (float(r["home_score"]), float(r["away_score"]))
             for _, r in s.iterrows()}
@@ -152,7 +153,7 @@ def load_player_game_stats(season: int = 2026) -> tuple[dict, dict]:
 
 def build_nflverse_game_ids(season: int = 2026) -> dict:
     """{(home_abbr, away_abbr): nflverse game_id} for completed games."""
-    s = nfl_data.import_schedules([season])
+    s = nfl_schedule.import_schedules([season])
     s = s[(s["game_type"] == "REG") & s["home_score"].notna()]
     return {(r["home_team"], r["away_team"]): r["game_id"] for _, r in s.iterrows()}
 
@@ -485,7 +486,7 @@ def rebuild_performance(gc) -> int:
     # cohort that produced each week is named in the row so the two are never
     # confused.
     try:
-        s = nfl_data.import_schedules([2026])
+        s = nfl_schedule.import_schedules([2026])
         week_of = {(r["home_team"], r["away_team"]): int(r["week"])
                    for _, r in s[s["game_type"] == "REG"].iterrows()}
     except Exception as e:

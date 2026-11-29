@@ -35,7 +35,7 @@ import sys
 import collections
 import datetime as dt
 
-import nfl_data_py as nfl
+import nfl_schedule as nfl    # not nfl_data_py — see nfl_schedule.py (2026-11-28)
 
 SEASON = 2026
 DST_ENDS = dt.date(2026, 11, 1)          # EDT (UTC-4) before, EST (UTC-5) after

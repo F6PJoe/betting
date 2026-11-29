@@ -104,8 +104,8 @@ TEAM_NAME_TO_ABBR = {
 
 def build_week_lookup(season: int = 2026) -> dict:
     """{(home_abbr, away_abbr): week} from the official schedule."""
-    import nfl_data_py as nfl_data
-    sched = nfl_data.import_schedules([season])
+    import nfl_schedule        # not nfl_data_py — see nfl_schedule.py (2026-11-28)
+    sched = nfl_schedule.import_schedules([season])
     sched = sched[sched["game_type"] == "REG"]
     return {(r["home_team"], r["away_team"]): int(r["week"])
             for _, r in sched.iterrows()}
@@ -287,7 +287,7 @@ def main():
 
     mins_to_kick = None
     if within is not None or props_within_min is not None:
-        import nfl_data_py as _nfl
+        import nfl_schedule as _nfl    # see nfl_schedule.py (2026-11-28)
         sched = _nfl.import_schedules([2026])
         sched = sched[sched["game_type"] == "REG"]
         now = datetime.now(timezone.utc)
