@@ -21,6 +21,7 @@ TWO RULES THIS FILE EXISTS TO ENFORCE
 """
 
 from datetime import datetime, timezone
+import sys
 
 import gspread
 import nfl_data_py as nfl_data
@@ -712,9 +713,22 @@ def main():
     print(f"  {g['graded']} graded, {g['awaiting']} awaiting final score"
           + (f", {g['unmatched']} unmatched" if g["unmatched"] else ""))
 
-    print("Rebuilding Performance tab ...")
-    n = rebuild_performance(gc)
-    print(f"  {n} summary row(s)")
+    # The Performance tab is derived ENTIRELY from Bet History, so if this run
+    # changed no row there is nothing new to summarise and a rebuild would
+    # rewrite the same numbers — including the banner, the weekly ledger and
+    # the conditional-format rules. Skipping it is what lets this script run
+    # many times a day (see nfl_nightly_grading.yml): grading is idempotent, so
+    # most runs legitimately change nothing.
+    #
+    # --force-performance rebuilds regardless, for when the tab's FORMATTING or
+    # layout changed rather than its data.
+    changed = g["graded"] or cap["captured"] or cap.get("backfilled")
+    if changed or "--force-performance" in sys.argv:
+        print("Rebuilding Performance tab ...")
+        n = rebuild_performance(gc)
+        print(f"  {n} summary row(s)")
+    else:
+        print("Performance tab unchanged — nothing graded or captured this run.")
     print("\nDone.")
 
 

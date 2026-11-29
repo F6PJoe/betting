@@ -28,17 +28,31 @@ name: NFL Nightly Grading
 
 on:
   schedule:
-    # 06:14 UTC = 2:14 AM EDT, and 07:14 UTC = 2:14 AM EST after the 1 Nov
-    # change. Both run year-round rather than being switched over in November:
-    # the off-season-of-DST one simply lands an hour later the same night, and
-    # a second idempotent zero-credit pass costs nothing. That is cheaper than
-    # a DST edit nobody remembers to make.
+    # EVERY HOUR, and no DST handling needed because no firing is special.
     #
-    # NOT ON :00 OR :30 — measured on this repo, every one of the worst cron
-    # delays (max 302m) came from those slots, the most contested minutes on
-    # GitHub's scheduler. See nfl_line_snapshots.yml for the measurements.
-    - cron: '14 6 * * *'
-    - cron: '14 7 * * *'
+    # This was two aimed crons ('14 6' and '14 7' UTC, i.e. 2:14 AM in each
+    # offset). Measured over the two weeks to 2026-11-28 from the Actions API,
+    # they ran a MEDIAN OF 674 MINUTES LATE (max 781): the "2 AM" grading pass
+    # was actually landing between 11 AM and 2 PM ET, so Sunday's results sat
+    # ungraded until Monday lunchtime — the exact twelve-hour gap this workflow
+    # was created in September to close. Aiming a cron at an hour does not work
+    # on this repo; see nfl_line_snapshots.yml for the full measurements.
+    #
+    # Hourly is affordable because, as described below, this run is idempotent
+    # and costs ZERO API credits. Two changes landed with this schedule to keep
+    # an idle pass genuinely cheap: capture_closing_and_clv() now returns before
+    # reading the 700,000-row Line Log when no bet is actually awaiting a
+    # closing line, and the Performance tab is only rebuilt when something was
+    # graded or captured. So a run with nothing to do is two sheet reads.
+    #
+    # Hourly also self-heals the prop DEFER case below without special timing:
+    # whenever PFR finally publishes snap counts, the next pass is at most an
+    # hour away instead of a day.
+    #
+    # :11 avoids the contested :00 and :30, and is offset from the snapshot
+    # workflow (:03/:18/:33/:48) and the morning routine (:07/:22/:37/:52) so
+    # the three do not compete for the same scheduler slots.
+    - cron: '11 * * * *'
   workflow_dispatch:
 
 # Never let two grading runs overlap — both rewrite Bet History, and a

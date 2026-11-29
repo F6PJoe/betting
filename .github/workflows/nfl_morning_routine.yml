@@ -10,8 +10,37 @@ name: NFL Morning Routine
 
 on:
   schedule:
-    - cron: '0 12 * * *'   # 8:00 AM EDT / 7:00 AM EST (GitHub cron is UTC)
-  workflow_dispatch:        # manual trigger
+    # DENSE, NOT AIMED — and the once-per-day gate below is what makes it safe.
+    #
+    # This was a single '0 12 * * *' until 2026-11-28. Measured over the two
+    # preceding weeks from the Actions API, that one cron ran a MEDIAN OF 489
+    # MINUTES LATE (max 659): the 7:00 AM ET product run was actually landing
+    # between 2 and 6 PM ET, and on 23 Nov it landed at 22:58Z, i.e. 5:58 PM ET,
+    # after the 1 PM games had kicked off. Bets were still created (the
+    # post-kickoff guard held and all 30 of the 1 PM games got bets) but they
+    # were priced in the afternoon, which is pure lost price quality.
+    #
+    # A single daily cron CANNOT be made punctual: when GitHub defers it there
+    # is no second firing to fall back on. So fire four times an hour and let
+    # whichever firing GitHub delivers first do the work — the same reasoning
+    # that replaced the aimed snapshot grid in nfl_line_snapshots.yml.
+    #
+    # Hours 11-23 UTC, with the gate's --target-hour 7 deciding what is "too
+    # early" in LOCAL time, so this needs no DST edit: in EST the 11:07Z firing
+    # is 6:07 AM and gets skipped, making 12:07Z (7:07 AM) the first to run; in
+    # EDT 11:07Z is 7:07 AM and runs. Minutes :07/:22/:37/:52 avoid the
+    # contested :00 and :30, and are offset from the snapshot workflow's
+    # :03/:18/:33/:48 so the two do not compete for the same scheduler slots.
+    - cron: '7,22,37,52 11-23 * * *'
+  workflow_dispatch:        # manual trigger — bypasses the gate, see below
+
+# Dense firings mean several can arrive while a run is still going, and this
+# one grades, rewrites Bet History and spends credits. Queue, never cancel: a
+# product run is always worth finishing, and any firing that queues behind it
+# will hit the gate afterwards and exit free.
+concurrency:
+  group: nfl-morning-routine
+  cancel-in-progress: false
 
 env:
   TZ: America/New_York     # so datetime.now() in Python returns Eastern
@@ -46,24 +75,50 @@ jobs:
       - name: Create .env file
         run: echo "ODDS_API_KEY=${{ secrets.ODDS_API_KEY }}" >> .env
 
+      # THE GATE. Because this workflow now fires 52 times a day, every step
+      # below is conditional on it: without the gate each firing would spend
+      # the ~149 credits of a full props fetch again.
+      #
+      # It answers "has today's full analysis already COMPLETED?" by looking for
+      # Projection Log rows stamped with today's local date — the work's own
+      # output, not a run record, so a run that crashed halfway leaves no rows
+      # and is correctly retried by the next firing. See nfl_daily_gate.py.
+      #
+      # A manual run bypasses it on purpose: workflow_dispatch means a human
+      # explicitly asked for this to happen now.
+      - name: Decide whether today's run is still needed
+        id: gate
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "manual run — bypassing the once-per-day gate" >&2
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            python nfl_daily_gate.py --target-hour 7 >> "$GITHUB_OUTPUT"
+          fi
+
       # Grading runs FIRST and backfills — it grades every ungraded row that has
       # a final score, however old, so a game missed by an earlier failed run is
       # picked up here rather than staying ungraded forever.
       - name: Grade bets + capture closing lines
+        if: steps.gate.outputs.run == 'true'
         run: python nfl_grade_bets.py
 
       - name: Pause
+        if: steps.gate.outputs.run == 'true'
         run: sleep 30
 
       # Full fetch INCLUDING player props (~149 credits). Only this run carries
       # props; the snapshot workflow uses --lines-only.
       - name: Fetch odds for the upcoming week
+        if: steps.gate.outputs.run == 'true'
         run: python nfl_fetch_odds.py
 
       - name: Pause
+        if: steps.gate.outputs.run == 'true'
         run: sleep 30
 
       - name: Analyze edges
+        if: steps.gate.outputs.run == 'true'
         run: python nfl_analyze_edges.py
 
       # Last, and never allowed to fail the run: the picks are already written by
@@ -72,7 +127,10 @@ jobs:
       # that is exactly when the report is wanted. The owner cannot read Actions
       # logs, so this writing a 'Pipeline Health' tab is the only alarm they see;
       # a stale timestamp there is itself the signal that the run never finished.
+      # always() so it STILL runs when an earlier step crashed — that is exactly
+      # when the report is wanted — but only on a firing that actually did the
+      # work, or the 51 gated-off firings would rewrite this tab all day.
       - name: Pipeline audit (writes Pipeline Health tab)
-        if: always()
+        if: always() && steps.gate.outputs.run == 'true'
         continue-on-error: true
         run: python nfl_pipeline_audit.py

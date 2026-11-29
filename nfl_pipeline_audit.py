@@ -68,9 +68,27 @@ def audit(gc) -> list:
     now_utc = datetime.now(timezone.utc)
     sh = gc.open_by_key(edges.NFL_SHEET_ID)
 
-    # ── Freshness: did today's run actually finish? ───────────────────────────
+    # ── Line Log, read ONCE and narrowed ─────────────────────────────────────
+    # Two checks below need this tab, and it is by far the largest in the sheet
+    # (>700,000 rows). It used to be fetched twice and in full. This audit now
+    # runs on every hourly grading pass, so read it once and only the columns
+    # actually used: A Snapshot, B Game ID, C Game, E Kickoff UTC. Columns F-K
+    # (bet type, side, line, price, book, books) are not needed here and are
+    # over half the payload.
+    log, log_err = [], None
     try:
-        log = edges.sheet_to_dicts(sh.worksheet(tracking.LINE_LOG_TAB))
+        ws_log = sh.worksheet(tracking.LINE_LOG_TAB)
+        vals = ws_log.get_values("A:E")
+        if len(vals) > 1:
+            head = vals[0]
+            log = [dict(zip(head, r)) for r in vals[1:]]
+    except Exception as e:                      # noqa: BLE001
+        log_err = str(e)
+
+    # ── Freshness: did today's run actually finish? ───────────────────────────
+    if log_err:
+        _check(results, "Pipeline freshness", False, "could not read Line Log", log_err)
+    else:
         stamps = [tracking._parse_utc(r.get("Snapshot")) for r in log]
         stamps = [s for s in stamps if s]
         last = max(stamps) if stamps else None
@@ -81,8 +99,6 @@ def audit(gc) -> list:
             _check(results, "Pipeline freshness", age_h < 26,
                    f"last snapshot {age_h:.1f}h ago",
                    last.strftime("%Y-%m-%d %H:%M UTC"))
-    except Exception as e:
-        _check(results, "Pipeline freshness", False, "could not read Line Log", str(e))
 
     # ── Did a snapshot actually land in the hour before each kickoff? ─────────
     # "Pipeline freshness" above only proves SOMETHING ran recently. It cannot
@@ -98,7 +114,8 @@ def audit(gc) -> list:
     # anything, so 60 minutes is the bar. Lines-only runs are cheap and the
     # uniform grid puts 4 firings in that band; needing one is not demanding.
     try:
-        log = edges.sheet_to_dicts(sh.worksheet(tracking.LINE_LOG_TAB))
+        if log_err:
+            raise RuntimeError(f"Line Log unreadable: {log_err}")
         latest = {}
         for r in log:
             gid = r.get("Game ID")
@@ -130,6 +147,45 @@ def audit(gc) -> list:
     except Exception as e:
         _check(results, "Closing snapshot near kickoff", False,
                "could not measure", str(e))
+
+    # ── Is the morning run actually landing in the morning? ──────────────────
+    # The whole point of the dense cron + nfl_daily_gate.py (2026-11-28) is
+    # punctuality, and punctuality is not self-evident from a green workflow.
+    # Measured before the change, the single '0 12 * * *' cron ran a median of
+    # 489 minutes late and the product run was landing 2-6 PM ET — on 23 Nov at
+    # 5:58 PM, after the 1 PM games had kicked off. Nothing reported that,
+    # because the run succeeded; it just succeeded far too late.
+    #
+    # The Projection Log already stamps each full analysis with the local date
+    # and HH:MM, so the earliest "Run" on the most recent logged day IS the
+    # delivery time. Only columns A:B are read — the tab holds 66,000+ rows.
+    #
+    # Threshold 09:30 local: the run is aimed at 7:00, and the gate's firings
+    # are 15 minutes apart, so anything before 9:30 means a firing was picked up
+    # reasonably promptly. Later than that and the dense schedule is not buying
+    # what it was supposed to.
+    try:
+        ws_pl = sh.worksheet(tracking.PROJECTION_LOG_TAB)
+        pl = ws_pl.get_values("A:B")
+        byday = {}
+        for r in pl[1:]:
+            if len(r) < 2 or not str(r[0]).strip():
+                continue
+            d, t = str(r[0]).strip(), str(r[1]).strip()
+            if len(t) == 5 and t[2] == ":":
+                byday.setdefault(d, []).append(t)
+        if not byday:
+            _check(results, "Morning run punctuality", True, "nothing logged yet")
+        else:
+            day = max(byday)
+            first = min(byday[day])
+            _check(results, "Morning run punctuality", first < "09:30",
+                   f"{day} first analysis ran {first} local",
+                   "" if first < "09:30" else
+                   "aimed at 07:00 — GitHub's scheduler is deferring every "
+                   "firing; see the schedule note in nfl_morning_routine.yml")
+    except Exception as e:                      # noqa: BLE001
+        _check(results, "Morning run punctuality", False, "could not measure", str(e))
 
     # ── Odds tab: present, one week, not stale ───────────────────────────────
     try:

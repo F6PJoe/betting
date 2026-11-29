@@ -721,6 +721,39 @@ def capture_closing_and_clv(gc) -> dict:
     ix = {h: i for i, h in enumerate(header)}
     rows = [list(r) + [""] * (len(header) - len(r)) for r in existing[1:]]
 
+    # ── Is there anything to capture at all? ─────────────────────────────────
+    # The Line Log is the biggest tab in the sheet — over 700,000 rows — and
+    # reading it costs a multi-megabyte payload every time. The loop below only
+    # ever does work on a row whose "Closing Captured" is blank AND whose
+    # kickoff has passed (or whose kickoff is blank and needs backfilling from
+    # the log). If no row qualifies, every iteration hits a `continue` and that
+    # whole read was wasted.
+    #
+    # This matters now that nfl_nightly_grading.yml runs many times a day
+    # instead of twice: between slates there is routinely nothing outstanding —
+    # the common case is a few hundred bets sitting on games that have not
+    # kicked off yet — so skipping here is what makes the dense schedule cheap.
+    # Exactly equivalent to running the loop, not an approximation.
+    now = datetime.now(timezone.utc)
+    outstanding = 0
+    for r in rows:
+        if str(r[ix["Closing Captured"]]).strip():
+            continue
+        ko_raw = str(r[ix["Kickoff UTC"]]).strip()
+        if not ko_raw:
+            outstanding += 1            # may need a kickoff backfilled
+            continue
+        ko = _parse_utc(ko_raw)
+        if ko is None or ko <= now:
+            outstanding += 1            # kicked off; a closing line is due
+    if not outstanding:
+        n_pending = sum(1 for r in rows
+                        if not str(r[ix["Closing Captured"]]).strip())
+        print(f"  nothing outstanding to capture "
+              f"({n_pending} bet(s) awaiting kickoff) — skipping the Line Log read")
+        return {"captured": 0, "pending": n_pending,
+                "no_snapshot": 0, "backfilled": 0}
+
     ll = _tab(gc, LINE_LOG_TAB, LINE_LOG_HEADER)
     log = ll.get_all_values(
         value_render_option=gspread.utils.ValueRenderOption.unformatted)
@@ -744,8 +777,7 @@ def capture_closing_and_clv(gc) -> dict:
         if k:
             kickoff_by_game.setdefault(str(q.get("Game ID")), k)
 
-    now = datetime.now(timezone.utc)
-    captured = pending = no_snapshot = backfilled = 0
+    captured = pending = no_snapshot = backfilled = 0   # `now` set above
 
     for r in rows:
         if str(r[ix["Closing Captured"]]).strip():
