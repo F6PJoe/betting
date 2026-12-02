@@ -246,9 +246,11 @@ def _finals(day) -> dict:
     return out
 
 
-def capture_and_grade(gc) -> dict:
+def capture_and_grade(gc, force: bool = False) -> dict:
     """Closing totals for tipped games (from the Totals Log) and final scores
-    (ESPN). Full lookback, idempotent: every unfinished row, every run."""
+    (ESPN). Full lookback, idempotent: every unfinished row, every run. The
+    Performance tab is rebuilt only when something changed (or force=True),
+    because this now runs every 30 minutes."""
     ws = c.open_tab(gc, TRACKER_TAB, TRACKER_HEADER)
     header, rows = c.read_rows(ws)
     if not rows:
@@ -312,7 +314,8 @@ def capture_and_grade(gc) -> dict:
     if closed or graded:
         c.safe_rewrite(ws, [header] + rows)
         c.pin_formats(ws, header, TRACKER_NUMBERS)
-    rebuild_performance(gc, header, rows)
+    if force or closed or graded:
+        rebuild_performance(gc, header, rows)
     return {"closed": closed, "graded": graded}
 
 

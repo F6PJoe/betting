@@ -303,22 +303,50 @@ def build_performance_grid(rows: list[list], ix: dict, scope: str, note: str,
     return grid, total_at
 
 
+RETIRED_COHORT = "nba-props-v0"
+
+
+def retired_block(rows: list[list], ix: dict) -> list[list]:
+    """The first-night bets (1 Dec, 6:32 PM pass) came from an EV >= 4% rule
+    that tracked 25% of all props and was replaced before any game tipped.
+    They are NOT the trial record, but they were graded and the owner went
+    looking for them (2 Dec), so they are shown here — below everything, with
+    their own label — instead of only in Bet History."""
+    if not rows:
+        return []
+    pad = [""] * (len(PERF_HEADER) - 2)
+    side = lambda r: "Over" if str(r[ix["Side"]]).endswith(" Over") else "Under"  # noqa: E731
+    out = [["", "RETIRED FIRST-NIGHT RULE (1 Dec, replaced before tip-off) — graded, but NOT "
+                "part of the trial record and not in any total above"] + pad,
+           _row("Retired v0", "all bets", "all", _stats(rows, ix))]
+    for bt in c.PROP_MARKETS.values():
+        out.append(_row("Retired v0", bt, "all", _stats([r for r in rows if r[ix["Bet Type"]] == bt], ix)))
+    for sd in ("Over", "Under"):
+        out.append(_row("Retired v0", f"all stats, {sd}s", "all",
+                        _stats([r for r in rows if side(r) == sd], ix)))
+    return out
+
+
 def rebuild_performance(gc) -> None:
     header, rows = c.read_rows(c.open_tab(gc, t.BET_HISTORY_TAB, t.BET_HISTORY_HEADER))
     ix = {h: i for i, h in enumerate(header)}
     # Current model only: the first-night "nba-props-v0" bets came from a rule
-    # replaced before any game tipped. They stay in Bet History, graded.
+    # replaced before any game tipped. They stay in Bet History, graded, and get
+    # their own labelled block at the bottom (retired_block).
     graded = [r for r in rows if str(r[ix["Result"]]).strip() and r[ix["Model"]] == c.MODEL_COHORT]
     primary = [r for r in graded if str(r[ix["Is Primary"]]).upper() == "TRUE"]
-    for tab, scope, subset, note, weekly in (
+    retired = [r for r in rows if str(r[ix["Result"]]).strip() and r[ix["Model"]] == RETIRED_COHORT]
+    for tab, scope, subset, note, weekly, old in (
         (PERF_TAB, "Primary", primary,
          "THE RECORD — one bet per player per game: his points, rebounds, assists and threes "
-         "all ride on the same minutes, so they are one opinion, not four.", True),
+         "all ride on the same minutes, so they are one opinion, not four.", True,
+         [r for r in retired if str(r[ix["Is Primary"]]).upper() == "TRUE"]),
         (PERF_ALL_TAB, "All Lines", graded,
          "DIAGNOSTIC ONLY — every tracked bet, including each one on the Performance tab "
-         "again. Not a record to quote; never add its total to that tab's.", False),
+         "again. Not a record to quote; never add its total to that tab's.", False, retired),
     ):
         grid, total_at = build_performance_grid(subset, ix, scope, note, weekly)
+        grid += retired_block(old, ix)
         ws = c.open_tab(gc, tab, PERF_HEADER)
         c.safe_rewrite(ws, grid)                     # never clear-then-write
         c.pin_formats(ws, PERF_HEADER, PERF_NUM_COLS, PERF_PCT_COLS,

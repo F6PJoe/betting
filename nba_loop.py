@@ -1,35 +1,32 @@
 """
-nba_loop.py — run a whole NBA evening from ONE delivered GitHub firing.
+nba_loop.py — one long NBA run that does everything at the right moments.
 
     python nba_loop.py --max-minutes 320
 
-WHY A LOOP AND NOT A CRON PER ACTION
-------------------------------------
-GitHub rations scheduled firings on this repo: asking for ~216 a day delivered
-~2% (measured 2026-11-29 on the NFL workflows). A schedule that needs a firing
-at T-90 and T-5 for every tip time would be a lottery. So, like
-nfl_snapshot_loop.py, one firing stays alive and does the evening's work at the
-right moments itself:
+WHAT IT DOES
+  ENTRY   ~90 min before each OFFICIAL tip — after that game's injury report,
+          while Joe's sheet refreshes every 15 minutes. Creates the props bets.
+  CLOSE   ~5 min before each official tip — the closing line for CLV, and
+          Joe's latest minutes (the "lineup changed after entry" flag).
+  TOTALS  every 15 min from 9 AM to 1 AM Eastern: one 1-credit check of every
+          game's total (the opening-totals shadow test, nba_totals.py).
+  GRADE   every 30 minutes, around the clock: closing lines, final scores,
+          Performance tabs — so last night is graded by ~2 AM and ready first
+          thing in the morning (owner, 2026-12-02). Free (ESPN).
+  AUDIT   every hour: Pipeline Health stays current, not only at run end.
 
-  ENTRY  ~90 min before each OFFICIAL tip — after that game's injury report,
-         while Joe's sheet refreshes every 15 minutes. Creates the bets.
-  CLOSE  ~5 min before each official tip — the closing line for CLV, and
-         Joe's latest minutes (the "lineup changed after entry" flag).
-  After each tip: capture closing lines (free). At start: grade + Performance
-  (free, ESPN box scores).
-  TOTALS every 15 min from 9 AM to 1 AM Eastern: one 1-credit check of every
-  game's total (the opening-totals shadow test, nba_totals.py). Inside that
-  window the loop stays alive until its job budget ends and a queued firing
-  takes over; outside it, it behaves exactly as before.
+WHY IT NEVER EXITS EARLY ANY MORE (2026-12-02)
+----------------------------------------------
+It used to stop when nothing was due within 3 hours and wait for GitHub's
+scheduler to start it again. GitHub delivered 1 of 7 scheduled NBA starts in
+24 hours, so last night's bets sat ungraded until the next evening. Now each
+run uses its full budget (sleeping when idle) and the workflow's last step
+(nba_chain.py) starts the next run, so one is always alive. The cron schedule
+stays as a backup starter only.
 
 IDEMPOTENCY is keyed on the work's own output: a pass counts as done only when
-its row is in the Runs tab, and that row is written last. A firing that lands
-while another is running waits in the concurrency group and then finds the
-finished passes already recorded.
-
-IT EXITS rather than idling: if nothing is due within --stay-within hours it
-stops, and a later firing (every 2 hours) picks the evening up. Holding free
-runners open to do nothing is what gets a repo throttled harder.
+its row is in the Runs tab, and that row is written last. A run that starts
+after another finds the finished passes already recorded.
 """
 
 import argparse
@@ -37,6 +34,7 @@ import sys
 import time
 from datetime import timedelta
 
+import nba_audit as a
 import nba_common as c
 import nba_grade as g
 import nba_props as p
@@ -75,48 +73,78 @@ def plan(games, done, now, entry_lead, close_lead):
     return due_entry, due_close, nxt, missed
 
 
+def next_window_start(now):
+    """Next 9 AM Eastern (the totals window opens then)."""
+    et = now.astimezone(c.ET)
+    start = et.replace(hour=tt.WINDOW_START_HOUR, minute=0, second=0, microsecond=0)
+    if et >= start:
+        start += timedelta(days=1)
+    return start.astimezone(now.tzinfo)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--max-minutes", type=int, default=320)
     ap.add_argument("--entry-lead", type=int, default=90, help="minutes before official tip")
     ap.add_argument("--close-lead", type=int, default=5, help="minutes before official tip")
-    ap.add_argument("--stay-within", type=float, default=3.0,
-                    help="stay alive only if the next pass is within this many hours")
     ap.add_argument("--max-sleep", type=int, default=5, help="minutes between checks")
+    ap.add_argument("--grade-every", type=int, default=30, help="minutes between grading rounds")
+    ap.add_argument("--audit-every", type=int, default=60, help="minutes between health checks")
     args = ap.parse_args()
 
     deadline = time.monotonic() + args.max_minutes * 60
     gc, key = c.get_client(), c.odds_api_key()
 
-    try:
-        log(f"closing lines: {t.capture_closing_and_clv(gc)}")
-        log(f"grading: {g.grade_bet_history(gc)}")
-        g.rebuild_performance(gc)
-    except Exception as e:                               # noqa: BLE001
-        log(f"!! grading step failed ({type(e).__name__}: {e}) — continuing to the passes")
-    try:
-        log(f"totals tracker: {tt.capture_and_grade(gc)}")
-    except Exception as e:                               # noqa: BLE001
-        log(f"!! totals grading failed ({type(e).__name__}: {e}) — continuing")
+    def grade_round(force: bool = False) -> None:
+        """Closing lines, grading, Performance — free, idempotent, full lookback."""
+        try:
+            cap = t.capture_closing_and_clv(gc)
+            gr = g.grade_bet_history(gc)
+            if force or gr["graded"] or cap["captured"]:
+                g.rebuild_performance(gc)
+            if force or gr["graded"] or cap["captured"]:
+                log(f"props: closing lines {cap} | grading {gr}")
+        except Exception as e:                           # noqa: BLE001
+            log(f"!! props grading failed ({type(e).__name__}: {e})")
+        try:
+            res = tt.capture_and_grade(gc, force=force)
+            if force or res["closed"] or res["graded"]:
+                log(f"totals tracker: {res}")
+        except Exception as e:                           # noqa: BLE001
+            log(f"!! totals grading failed ({type(e).__name__}: {e})")
+
+    def audit_round() -> None:
+        try:
+            verdict = a.write_health(gc, a.run_audit(gc, key))
+            log(f"Pipeline Health: {verdict}")
+        except Exception as e:                           # noqa: BLE001
+            log(f"!! audit failed ({type(e).__name__}: {e})")
+
+    grade_round(force=True)
+    audit_round()
+    next_grade = c.now_utc() + timedelta(minutes=args.grade_every)
+    next_audit = c.now_utc() + timedelta(minutes=args.audit_every)
 
     last_capture_tip = None
     warned_missed = set()
-    # A pass that RETURNED is never retried in this job (a skipped or empty pass
+    # A pass that RETURNED is never retried in this run (a skipped or empty pass
     # must not spin); one that RAISED is retried once, then given up — a
     # persistent error must not spend 4 credits per game on every iteration.
     attempted, failures = set(), {}
-    # Totals tracker: one 1-credit check every 15 minutes inside 9 AM - 1 AM ET.
     model, model_day, next_totals = None, None, c.now_utc()
     while True:
         now = c.now_utc()
         now_et = now.astimezone(c.ET)
         window = tt.in_window(now_et)
+
+        # ── Totals: every 15 minutes inside 9 AM - 1 AM ──────────────────────
         if window and now >= next_totals:
             if model_day != now_et.date():
                 try:
                     model = tm.build_today(now_et.date())
                     model_day = now_et.date()
-                    log(f"team model refitted (games through {model.last_game})")
+                    log(f"team model refitted (games through {model.last_game}, "
+                        f"level {model.level:+.2f} from {model.level_n} games)")
                 except Exception as e:                   # noqa: BLE001
                     log(f"!! team model failed ({type(e).__name__}: {e}) — lines logged without it")
             try:
@@ -124,15 +152,18 @@ def main() -> int:
             except Exception as e:                       # noqa: BLE001
                 log(f"!! totals check failed ({type(e).__name__}: {e})")
             next_totals = now + timedelta(minutes=tt.CHECK_EVERY_MIN)
-        games, _ = s.slate(key)                          # free calls only
-        # Yesterday's markers too: a pass for a game near midnight can be logged
-        # on the previous ET date.
-        done = t.passes_done(gc, {now_et.strftime("%Y-%m-%d"),
-                                  (now_et - timedelta(days=1)).strftime("%Y-%m-%d")})
+
+        # ── Props: entry and close passes ────────────────────────────────────
+        try:
+            games, _ = s.slate(key)                      # free calls only
+            done = t.passes_done(gc, {now_et.strftime("%Y-%m-%d"),
+                                      (now_et - timedelta(days=1)).strftime("%Y-%m-%d")})
+        except Exception as e:                           # noqa: BLE001
+            log(f"!! schedule / run log unavailable ({type(e).__name__}: {e})")
+            games, done = [], set()
         due_entry, due_close, nxt, missed = plan(games, done, now, args.entry_lead, args.close_lead)
         due_entry = [x for x in due_entry if ("entry", x["event_id"]) not in attempted]
         due_close = [x for x in due_close if ("close", x["event_id"]) not in attempted]
-
         for gm in missed:
             if gm["event_id"] not in warned_missed:
                 warned_missed.add(gm["event_id"])
@@ -154,34 +185,30 @@ def main() -> int:
                         attempted.add(k)
                 time.sleep(30)
 
-        # Capture closing lines once a game has tipped (free; idempotent).
+        # ── Closing lines right after each tip (free) ────────────────────────
         tipped = [x["tip_utc"] for x in games if x["tip_utc"] <= now]
         if tipped and max(tipped) != last_capture_tip:
             last_capture_tip = max(tipped)
-            log(f"closing lines: {t.capture_closing_and_clv(gc)}")
-            try:
-                log(f"totals tracker: {tt.capture_and_grade(gc)}")
-            except Exception as e:                       # noqa: BLE001
-                log(f"!! totals capture failed ({type(e).__name__}: {e})")
+            grade_round()
+
+        # ── Grading every 30 min, health every hour, around the clock ────────
+        if now >= next_grade:
+            grade_round()
+            next_grade = now + timedelta(minutes=args.grade_every)
+        if now >= next_audit:
+            audit_round()
+            next_audit = now + timedelta(minutes=args.audit_every)
 
         if due_entry or due_close:
             continue                                      # re-plan immediately
         remaining = deadline - time.monotonic()
-        # Next thing to do: a props pass, or (inside the window) a totals check.
-        wake = min([x for x in (nxt, next_totals if window else None) if x is not None], default=None)
-        if wake is None:
-            log("nothing left to do today — exiting")
+        if remaining < 90:
+            log("run budget reached — exiting; the chain step starts the next run")
             return 0
+        wake = min(x for x in (nxt, next_totals if window else next_window_start(now),
+                               next_grade, next_audit) if x is not None)
         wait = (wake - c.now_utc()).total_seconds()
-        if not window and wait > args.stay_within * 3600:
-            log(f"next pass {c.fmt_et(wake)} is more than {args.stay_within}h away — exiting; "
-                f"a later firing picks it up")
-            return 0
-        if wait > remaining - 60:
-            log(f"next action {c.fmt_et(wake)} is beyond this job's budget — exiting cleanly; "
-                f"a queued firing takes over")
-            return 0
-        time.sleep(max(10, min(wait, args.max_sleep * 60)))
+        time.sleep(max(10, min(wait, args.max_sleep * 60, remaining - 60)))
 
 
 if __name__ == "__main__":

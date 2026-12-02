@@ -1,40 +1,45 @@
 name: NBA Props (trial)
 
 # NBA player props — Points, Rebounds, Assists, Threes — priced off Joe's
-# MODEL-ONLY projections, in a 3-week UNPUBLISHED trial (approved 2026-12-01).
-# Everything is written to the "F6P NBA Betting Model" sheet; nothing is
-# published anywhere.
+# MODEL-ONLY projections, in a 3-week UNPUBLISHED trial (approved 2026-12-01),
+# plus the opening-totals shadow tracker. Everything is written to the
+# "F6P NBA Betting Model" sheet; nothing is published anywhere.
 #
-# WHY SO FEW FIRINGS
-# ------------------
-# GitHub rations scheduled firings per repo: asking for ~216 a day delivered
-# ~2% (measured on the NFL workflows 2026-11-29), while ~34 a day were almost
-# all served. NFL already asks for ~40 a day, so NBA asks for 7 — one every two
-# hours across the NBA day — and nba_loop.py makes any ONE delivered firing do
-# the whole evening: it stays alive and runs each game's ENTRY pass ~90 min
-# before the official tip and its CLOSE pass ~5 min before, then exits when
-# nothing is due within 3 hours. A firing that lands mid-run waits in the
-# concurrency group and takes over when the running job ends, which is how an
-# evening longer than one job is covered.
+# ONE RUN IS ALWAYS ALIVE (2026-12-02)
+# ------------------------------------
+# GitHub rations this repo's SCHEDULED starts: the NBA cron below asked for 7
+# in 24 hours and got 1, at 4:46 PM — so 1 Dec's bets sat ungraded until the
+# next evening. The owner needs grading done overnight, ready first thing in
+# the morning. So the cron is now only a BACKUP starter. Each run lasts its full
+# budget (nba_loop.py: totals every 15 min 9 AM-1 AM, props entry/close passes,
+# grading every 30 min, Pipeline Health every hour) and its LAST step
+# (nba_chain.py) starts the next run through workflow_dispatch — the one event
+# GitHub lets a workflow's own GITHUB_TOKEN trigger, and not rationed like
+# cron. The new run waits in the concurrency group and starts when this one
+# ends. No personal token is needed.
+#
+# To stop everything: GitHub -> Actions -> NBA Props (trial) -> "..." ->
+# Disable workflow.
 #
 # :26 — off :00 and :30 (the most contested minutes) and off every NFL minute
 # (:03/:18/:33/:48, :07/:22/:37/:52, :11, :17, :41, :47).
 #
-# UTC hours 14..02 = 9:26 AM to 9:26 PM Eastern (an hour later in summer).
-#
 # COST: props are 4 credits per game per pass (4 markets, 5 books = one region),
-# about 8 per game: ~1,600-1,900 a month. The opening-totals tracker
-# (nba_totals.py, added 2026-12-01) checks every game's total every 15 minutes
-# from 9 AM to 1 AM Eastern for 1 credit a check: ~2,000 a month. Inside that
-# window one job stays alive for its whole budget (~5h20m) and the next queued
-# firing takes over, so a day is ~3 delivered firings. nba_props.py refuses to
-# spend past 4,500 NBA credits in a month or when the shared plan is below
-# 2,000 remaining.
+# about 8 per game: ~1,600-1,900 a month. The totals tracker is 1 credit every
+# 15 minutes from 9 AM to 1 AM Eastern: ~2,000 a month. Grading and the audit
+# are free. nba_props.py refuses to spend past 4,500 NBA credits in a month or
+# when the shared plan is below 2,000 remaining. Actions minutes are free on a
+# public repo.
 
 on:
   schedule:
     - cron: '26 14,16,18,20,22,0,2 * * *'
   workflow_dispatch:
+
+# actions: write lets the last step start the next run (nba_chain.py).
+permissions:
+  actions: write
+  contents: read
 
 concurrency:
   group: nba-props
@@ -46,9 +51,10 @@ env:
 jobs:
   props:
     runs-on: ubuntu-latest
-    # The loop's own --max-minutes 320 stops it first; hitting this timeout
-    # means the loop hung, and the run SHOULD go red.
-    timeout-minutes: 350
+    # GitHub's hard ceiling is 360. The loop stops itself at 320 and its step
+    # is capped at 330, which leaves room for the audit and the chain step to
+    # run even when the loop hangs (a job-level timeout would kill them too).
+    timeout-minutes: 355
 
     steps:
       - name: Checkout code
@@ -68,12 +74,21 @@ jobs:
       - name: Create .env file
         run: echo "ODDS_API_KEY=${{ secrets.ODDS_API_KEY }}" >> .env
 
-      # Grades last night's bets (free), then runs tonight's entry and close
-      # passes at the right moments, then exits.
-      - name: NBA loop (grade, entry and close passes)
+      - name: NBA loop (grading, totals checks, entry and close passes)
+        id: loop
+        continue-on-error: true
+        timeout-minutes: 330
         run: python nba_loop.py --max-minutes 320
 
       # if: always() — the audit must run especially when the loop crashed.
       - name: Pipeline audit
         if: always()
         run: python nba_audit.py
+
+      # Start the next run (it waits in the concurrency group until this one
+      # ends). Skips if one is already waiting; waits 10 min after a crash.
+      - name: Start the next run
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python nba_chain.py --loop-outcome ${{ steps.loop.outcome }}

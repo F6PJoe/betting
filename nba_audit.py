@@ -103,25 +103,30 @@ def run_audit(gc, api_key: str) -> list[list]:
     except Exception as e:                               # noqa: BLE001
         add("Projection Log readable", False, "error", "", f"{type(e).__name__}: {e}")
 
-    # 4. Coverage: every game that tipped in the last 36h had an entry and a close pass.
-    done = {(str(r[rix["Pass"]]), str(r[rix["Event ID"]])) for r in runs}
-    recent = {}
-    for r in proj:
-        ev, tip_et = str(r[pix["Event ID"]]), str(r[pix["Tip (ET)"]])
-        if ev and tip_et:
-            recent[ev] = (str(r[pix["Game"]]), tip_et)
-    for r in bh:
-        recent.setdefault(str(r[bix["Event ID"]]), (str(r[bix["Game"]]), str(r[bix["Tip (ET)"]])))
-    tipped = {}
-    for ev, (game, tip_et) in recent.items():
-        try:
-            tip = datetime.strptime(tip_et, "%Y-%m-%d %I:%M %p").replace(tzinfo=c.ET)
-        except ValueError:
+    # 4. Coverage: every game that tipped in the last 36h had an entry and a
+    # close pass. The list of games comes from the OFFICIAL SCHEDULE, not from
+    # our own logs: a game the pipeline never touched is absent from every log
+    # we write, so checking only logged games could never catch it (found
+    # 2 Dec — three games on 1 Dec were never priced and nothing flagged them).
+    done = set()
+    for r in runs:
+        pname = str(r[rix["Pass"]])
+        if pname not in ("entry", "close") or " @ " not in str(r[rix["Game"]]):
             continue
-        if now - timedelta(hours=36) <= tip <= now:
-            tipped[ev] = f"{game} ({tip_et})"
-    no_entry = [g for ev, g in tipped.items() if ("entry", ev) not in done]
-    no_close = [g for ev, g in tipped.items() if ("close", ev) not in done]
+        away_name, home_name = str(r[rix["Game"]]).split(" @ ", 1)
+        done.add((pname, c.team_code(home_name), c.team_code(away_name), str(r[rix["Tip (ET)"]])[:10]))
+    tipped = {}
+    try:
+        trial_start = datetime(2026, 12, 1, 18, 30, tzinfo=c.ET)        # first live pass
+        for gm in s.games_for([local.date() - timedelta(days=1), local.date()]):
+            tip = gm["tip_utc"]
+            if max(now - timedelta(hours=36), trial_start) <= tip <= now:
+                d = c.fmt_et(tip)[:10]
+                tipped[(gm["home"], gm["away"], d)] = f"{gm['away']} @ {gm['home']} ({c.fmt_et(tip)})"
+    except Exception as e:                               # noqa: BLE001
+        add("Official schedule readable", False, "error", "", f"{type(e).__name__}: {e}")
+    no_entry = [g for k, g in tipped.items() if ("entry", *k) not in done]
+    no_close = [g for k, g in tipped.items() if ("close", *k) not in done]
     add("Every tipped game had an entry pass (36h)", not no_entry, len(no_entry), "0",
         "; ".join(no_entry[:6]))
     add("Every tipped game had a close pass (36h)", not no_close, len(no_close), "0",
