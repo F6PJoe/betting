@@ -132,20 +132,21 @@ def grade_bet_history(gc) -> dict:
 
 
 # ── Performance ───────────────────────────────────────────────────────────────
-# Layout follows NFL's Performance tab (owner request 2026-12-01: "broken down
-# by star level for each bet" like NFL, plus every star level combined at the
-# end, which the first NBA layout had and the owner liked):
+# Layout set by the owner 2026-12-01 (two rounds):
 #
-#   TOTAL banner (text)            the headline record in one line
-#   BY WEEK                        Monday-Sunday by the game's Eastern date
-#   TOTAL (yellow, bold)           numeric total; the stat x star rows add up to it
-#   each stat x 3/4/5 stars        green when up units, red when down
-#   Overs vs Unders                the same bets cut by side
-#   each star level, all stats     the same bets cut by stars
+#   TOTAL (yellow, bold, ROW 2)    "simply shows total bets, wins, losses,
+#                                  units won/lost" — the first thing you see
+#   each stat x 3/4/5 stars        NFL-style; these rows add up to the TOTAL
+#   OVERS by star level + total    "the overs and the unders separated and by
+#   UNDERS by star level + total    star level as well"
+#   each star level, all stats     kept from the first layout (owner liked it)
+#   BY WEEK, newest first          (Primary tab only)
+#   BY DAY, newest first           "underneath it all ... day by day" (Primary)
 #
-# Only the stat x star block adds up to the yellow TOTAL; the sections after it
-# are the same bets cut another way, so summing the Units column down the whole
-# tab double-counts (the trap NFL's owner hit on 2026-09-21).
+# Every row with bets is shaded green when up units, red when down. Only the
+# stat x star block adds up to the TOTAL; every other section is the same bets
+# cut another way, so summing the Units column down the whole tab double-counts
+# (the trap NFL's owner hit on 2026-09-21) — each section's label says so.
 def _stats(rows, ix) -> dict:
     s = {"w": 0, "l": 0, "p": 0, "v": 0, "staked": 0.0, "res": 0.0, "cl": [], "cp": []}
     for r in rows:
@@ -218,21 +219,25 @@ def _highlight_total_row(ws, row_idx: int) -> None:
         print(f"  [warn] could not highlight the TOTAL row: {e}")
 
 
-def _conditional_fill(ws, scope: str) -> None:
-    """Green when a row is up units, red when down — as real conditional-format
-    rules keyed on the Scope column, so they follow rows wherever they land.
+def _conditional_fill(ws) -> None:
+    """Green when a row is up units, red when down — real conditional-format
+    rules keyed on each row's own content, so they follow rows wherever they
+    land (the daily section gains a row every game day). Applies to every data
+    row with bets except the yellow TOTAL; section labels have a blank column A.
     Old rules are deleted first (adding appends, so they would stack)."""
-    col = chr(ord("A") + PERF_HEADER.index("Units Result"))
-    rng = {"sheetId": ws.id, "startRowIndex": 1, "endRowIndex": max(ws.row_count, 100),
+    units = chr(ord("A") + PERF_HEADER.index("Units Result"))
+    bets = chr(ord("A") + PERF_HEADER.index("Bets"))
+    rng = {"sheetId": ws.id, "startRowIndex": 1, "endRowIndex": max(ws.row_count, 200),
            "startColumnIndex": 0, "endColumnIndex": len(PERF_HEADER)}
+    base = f'$A2<>"",$A2<>"TOTAL",N(${bets}2)>0'
     try:
         meta = ws.spreadsheet.fetch_sheet_metadata()
         existing = next((len(s.get("conditionalFormats", [])) for s in meta.get("sheets", [])
                          if s["properties"]["sheetId"] == ws.id), 0)
         reqs = [{"deleteConditionalFormatRule": {"sheetId": ws.id, "index": i}}
                 for i in reversed(range(existing))]
-        for formula, colour in ((f'=AND($A2="{scope}",${col}2>0)', {"red": 0.851, "green": 0.918, "blue": 0.827}),
-                                (f'=AND($A2="{scope}",${col}2<0)', {"red": 0.957, "green": 0.800, "blue": 0.800})):
+        for formula, colour in ((f'=AND({base},N(${units}2)>0)', {"red": 0.851, "green": 0.918, "blue": 0.827}),
+                                (f'=AND({base},N(${units}2)<0)', {"red": 0.957, "green": 0.800, "blue": 0.800})):
             reqs.append({"addConditionalFormatRule": {"index": 0, "rule": {
                 "ranges": [rng],
                 "booleanRule": {"condition": {"type": "CUSTOM_FORMULA",
@@ -254,32 +259,47 @@ def build_performance_grid(rows: list[list], ix: dict, scope: str, note: str,
     def side(r):
         return "Over" if str(r[ix["Side"]]).endswith(" Over") else "Under"
 
-    grid = [PERF_HEADER, ["TOTAL", _banner(_stats(rows, ix))] + pad, ["", note] + pad]
-    if weekly:
-        weeks = {}
-        for r in rows:
-            tip = c.parse_utc(r[ix["Tip UTC"]])
-            if tip is not None:
-                d = tip.astimezone(c.ET).date()
-                weeks.setdefault(d - timedelta(days=d.weekday()), []).append(r)
-        if weeks:
-            grid.append(["", "BY WEEK — Monday to Sunday, by the game's Eastern date"] + pad)
-            for wk in sorted(weeks):
-                grid.append(_row(f"Week of {wk:%a %b %d}", "all stats", "all", _stats(weeks[wk], ix)))
-    grid.append(["", "BY STAT AND STAR LEVEL — these rows add up to the yellow TOTAL"] + pad)
-    total_at = len(grid)
-    grid.append(_row("TOTAL", "all stats", "all", _stats(rows, ix)))
+    # Row 2: the simple combined total — bets, wins, losses, units won/lost.
+    total_at = 1
+    grid = [PERF_HEADER, _row("TOTAL", "all bets", "all", _stats(rows, ix)),
+            ["", f"{note}  Summary: {_banner(_stats(rows, ix))}"] + pad]
+
+    grid.append(["", "BY STAT AND STAR LEVEL — these rows add up to the TOTAL at the top"] + pad)
     for bt in c.PROP_MARKETS.values():
         for s in STAR_LEVELS:
             grid.append(_row(scope, bt, s, _stats(
                 [r for r in rows if r[ix["Bet Type"]] == bt and stars(r) == s], ix)))
-    grid.append(["", "OVERS vs UNDERS — the same bets, cut by side"] + pad)
+
     for sd in ("Over", "Under"):
-        grid.append(_row(scope, f"all stats, {sd}s", "all",
-                         _stats([r for r in rows if side(r) == sd], ix)))
+        grid.append(["", f"{sd.upper()}S BY STAR LEVEL — the same bets, cut by side"] + pad)
+        mine = [r for r in rows if side(r) == sd]
+        for s in STAR_LEVELS:
+            grid.append(_row(scope, f"all stats, {sd}s", s,
+                             _stats([r for r in mine if stars(r) == s], ix)))
+        grid.append(_row(scope, f"all stats, {sd}s", "all", _stats(mine, ix)))
+
     grid.append(["", "EACH STAR LEVEL, ALL STATS COMBINED — the same bets, cut by stars"] + pad)
     for s in STAR_LEVELS:
         grid.append(_row(scope, "all stats", s, _stats([r for r in rows if stars(r) == s], ix)))
+
+    if weekly:
+        days = {}
+        for r in rows:
+            tip = c.parse_utc(r[ix["Tip UTC"]])
+            if tip is not None:
+                days.setdefault(tip.astimezone(c.ET).date(), []).append(r)
+        if days:
+            weeks = {}
+            for d, rs in days.items():
+                weeks.setdefault(d - timedelta(days=d.weekday()), []).extend(rs)
+            grid.append(["", "BY WEEK — Monday to Sunday by the game's Eastern date, "
+                             "most recent first"] + pad)
+            for wk in sorted(weeks, reverse=True):
+                grid.append(_row(f"Week of {wk:%a %b %d}", "all bets", "all", _stats(weeks[wk], ix)))
+            grid.append(["", "BY DAY — every bet that day combined, by the game's Eastern "
+                             "date, most recent first"] + pad)
+            for d in sorted(days, reverse=True):
+                grid.append(_row(f"{d:%a %b %d}", "all bets", "all", _stats(days[d], ix)))
     return grid, total_at
 
 
@@ -304,7 +324,7 @@ def rebuild_performance(gc) -> None:
         c.pin_formats(ws, PERF_HEADER, PERF_NUM_COLS, PERF_PCT_COLS,
                       number_pattern="0.00", percent_pattern="0.00%")
         _highlight_total_row(ws, total_at)
-        _conditional_fill(ws, scope)
+        _conditional_fill(ws)
 
 
 def main() -> int:
