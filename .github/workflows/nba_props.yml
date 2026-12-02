@@ -31,7 +31,21 @@ name: NBA Props (trial)
 # when the shared plan is below 2,000 remaining. Actions minutes are free on a
 # public repo.
 
+# THREE WAYS A RUN STARTS, none of which needs the owner:
+#   push      — any push of NBA code to main starts a run. Pushes are reliable
+#               events (cron is what GitHub rations), so deploying a change
+#               also (re)starts the chain — no manual "Run workflow" needed
+#               (owner, 2 Dec: "can't github run it on its own?").
+#   dispatch  — nba_chain.py starts the next run from the end of each run.
+#   schedule  — the cron, kept only as a backup starter.
+# Every start queues behind a running one (concurrency group), so they never
+# overlap and never double up.
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'nba_*.py'
+      - '.github/workflows/nba_props.yml'
   schedule:
     - cron: '26 14,16,18,20,22,0,2 * * *'
   workflow_dispatch:
