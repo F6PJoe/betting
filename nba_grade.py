@@ -28,9 +28,14 @@ STAT_KEY = {"Points": "points", "Rebounds": "rebounds", "Assists": "assists",
 
 PERF_TAB = "Performance"
 PERF_ALL_TAB = "Performance (All Lines)"
-PERF_HEADER = ["Scope", "Bet Type", "Side", "Stars", "Bets", "Wins", "Losses", "Pushes",
-               "Voids", "Win %", "Units Staked", "Units Result", "ROI %",
-               "Avg CLV Line", "Avg CLV Price (pts)", "Bets With CLV"]
+# Same columns as NFL's Performance tab, plus Voids (players who sat — common
+# in the NBA, and a void returns the stake, so it is neither a win nor a loss).
+PERF_HEADER = ["Scope", "Bet Type", "Stars", "Bets", "Wins", "Losses", "Pushes", "Voids",
+               "Win %", "Units Staked", "Units Result", "ROI %",
+               "Avg CLV Line (pts)", "Avg CLV Price %"]
+PERF_NUM_COLS = ["Units Staked", "Units Result", "Avg CLV Line (pts)"]
+PERF_PCT_COLS = ["Win %", "ROI %", "Avg CLV Price %"]
+STAR_LEVELS = (3, 4, 5)
 
 
 def box_score(espn_id: str) -> dict | None:
@@ -127,51 +132,179 @@ def grade_bet_history(gc) -> dict:
 
 
 # ── Performance ───────────────────────────────────────────────────────────────
-def _agg(rows, ix) -> list:
-    w = sum(1 for r in rows if r[ix["Result"]] == "Win")
-    l_ = sum(1 for r in rows if r[ix["Result"]] == "Loss")
-    p = sum(1 for r in rows if r[ix["Result"]] == "Push")
-    v = sum(1 for r in rows if r[ix["Result"]] == "Void")
-    staked = sum(c.num(r[ix["Entry Units"]], 0) or 0 for r in rows if r[ix["Result"]] != "Void")
-    res = sum(c.num(r[ix["Units Result"]], 0) or 0 for r in rows)
-    cl = [x for x in (c.num(r[ix["CLV Line"]]) for r in rows) if x is not None]
-    cp = [x for x in (c.num(r[ix["CLV Price %"]]) for r in rows) if x is not None]
-    return [len(rows), w, l_, p, v,
-            round(w / (w + l_), 4) if w + l_ else "",
-            round(staked, 2), round(res, 2), round(res / staked, 4) if staked else "",
-            round(sum(cl) / len(cl), 2) if cl else "", round(sum(cp) / len(cp), 2) if cp else "",
-            len(cp)]
+# Layout follows NFL's Performance tab (owner request 2026-12-01: "broken down
+# by star level for each bet" like NFL, plus every star level combined at the
+# end, which the first NBA layout had and the owner liked):
+#
+#   TOTAL banner (text)            the headline record in one line
+#   BY WEEK                        Monday-Sunday by the game's Eastern date
+#   TOTAL (yellow, bold)           numeric total; the stat x star rows add up to it
+#   each stat x 3/4/5 stars        green when up units, red when down
+#   Overs vs Unders                the same bets cut by side
+#   each star level, all stats     the same bets cut by stars
+#
+# Only the stat x star block adds up to the yellow TOTAL; the sections after it
+# are the same bets cut another way, so summing the Units column down the whole
+# tab double-counts (the trap NFL's owner hit on 2026-09-21).
+def _stats(rows, ix) -> dict:
+    s = {"w": 0, "l": 0, "p": 0, "v": 0, "staked": 0.0, "res": 0.0, "cl": [], "cp": []}
+    for r in rows:
+        result = str(r[ix["Result"]])
+        s["w"] += result == "Win"
+        s["l"] += result == "Loss"
+        s["p"] += result == "Push"
+        s["v"] += result == "Void"
+        # Staked = DECIDED bets only: a push or void returns the stake, and
+        # counting it would quietly understate ROI (NFL hit exactly this).
+        if result in ("Win", "Loss"):
+            s["staked"] += c.num(r[ix["Entry Units"]], 0) or 0
+        s["res"] += c.num(r[ix["Units Result"]], 0) or 0
+        for col, key in (("CLV Line", "cl"), ("CLV Price %", "cp")):
+            v = c.num(r[ix[col]])
+            if v is not None:
+                s[key].append(v)
+    return s
+
+
+def _row(scope, label, stars, s) -> list:
+    decided = s["w"] + s["l"]
+    return [scope, label, stars, decided + s["p"], s["w"], s["l"], s["p"], s["v"],
+            round(s["w"] / decided, 4) if decided else "",
+            round(s["staked"], 2), round(s["res"], 3),
+            round(s["res"] / s["staked"], 4) if s["staked"] else "",
+            # CLV is a per-bet rate: averaged, never summed.
+            round(sum(s["cl"]) / len(s["cl"]), 3) if s["cl"] else "",
+            # Bet History stores price CLV in percentage POINTS (0.72 = 0.72%),
+            # so /100 for a percent-formatted cell.
+            round(sum(s["cp"]) / len(s["cp"]) / 100, 4) if s["cp"] else ""]
+
+
+def _banner(s) -> str:
+    decided = s["w"] + s["l"]
+    if not decided or not s["staked"]:
+        return "no graded bets yet"
+    txt = (f"{s['w']}-{s['l']} ({s['w'] / decided * 100:.1f}%) · {s['res']:+.2f} units on "
+           f"{s['staked']:.1f} staked · ROI {s['res'] / s['staked'] * 100:+.1f}%")
+    if s["cl"]:
+        txt += f" · avg CLV line {sum(s['cl']) / len(s['cl']):+.2f}"
+    if s["cp"]:
+        txt += f" · avg CLV price {sum(s['cp']) / len(s['cp']):+.2f} pts"
+    if s["v"]:
+        txt += f" · {s['v']} void (player sat)"
+    return txt
+
+
+def _highlight_total_row(ws, row_idx: int) -> None:
+    """Bold + yellow on the TOTAL row by CODE (the row moves as weeks are added,
+    so hand formatting drifts — NFL's lesson). Everything else reset to plain."""
+    ncols = len(PERF_HEADER)
+    reqs = [
+        {"repeatCell": {
+            "range": {"sheetId": ws.id, "startRowIndex": 1, "startColumnIndex": 0,
+                      "endColumnIndex": ncols},
+            "cell": {"userEnteredFormat": {"backgroundColor": {"red": 1, "green": 1, "blue": 1},
+                                           "textFormat": {"bold": False}}},
+            "fields": "userEnteredFormat.backgroundColor,userEnteredFormat.textFormat.bold"}},
+        {"repeatCell": {
+            "range": {"sheetId": ws.id, "startRowIndex": row_idx, "endRowIndex": row_idx + 1,
+                      "startColumnIndex": 0, "endColumnIndex": ncols},
+            "cell": {"userEnteredFormat": {"backgroundColor": {"red": 1, "green": 1, "blue": 0},
+                                           "textFormat": {"bold": True}}},
+            "fields": "userEnteredFormat.backgroundColor,userEnteredFormat.textFormat.bold"}},
+    ]
+    try:
+        ws.spreadsheet.batch_update({"requests": reqs})
+    except Exception as e:                               # noqa: BLE001
+        print(f"  [warn] could not highlight the TOTAL row: {e}")
+
+
+def _conditional_fill(ws, scope: str) -> None:
+    """Green when a row is up units, red when down — as real conditional-format
+    rules keyed on the Scope column, so they follow rows wherever they land.
+    Old rules are deleted first (adding appends, so they would stack)."""
+    col = chr(ord("A") + PERF_HEADER.index("Units Result"))
+    rng = {"sheetId": ws.id, "startRowIndex": 1, "endRowIndex": max(ws.row_count, 100),
+           "startColumnIndex": 0, "endColumnIndex": len(PERF_HEADER)}
+    try:
+        meta = ws.spreadsheet.fetch_sheet_metadata()
+        existing = next((len(s.get("conditionalFormats", [])) for s in meta.get("sheets", [])
+                         if s["properties"]["sheetId"] == ws.id), 0)
+        reqs = [{"deleteConditionalFormatRule": {"sheetId": ws.id, "index": i}}
+                for i in reversed(range(existing))]
+        for formula, colour in ((f'=AND($A2="{scope}",${col}2>0)', {"red": 0.851, "green": 0.918, "blue": 0.827}),
+                                (f'=AND($A2="{scope}",${col}2<0)', {"red": 0.957, "green": 0.800, "blue": 0.800})):
+            reqs.append({"addConditionalFormatRule": {"index": 0, "rule": {
+                "ranges": [rng],
+                "booleanRule": {"condition": {"type": "CUSTOM_FORMULA",
+                                              "values": [{"userEnteredValue": formula}]},
+                                "format": {"backgroundColor": colour}}}}})
+        ws.spreadsheet.batch_update({"requests": reqs})
+    except Exception as e:                               # noqa: BLE001
+        print(f"  [warn] could not set conditional formatting: {e}")
+
+
+def build_performance_grid(rows: list[list], ix: dict, scope: str, note: str,
+                           weekly: bool) -> tuple[list[list], int]:
+    """(grid, row index of the yellow TOTAL row) for one scope."""
+    pad = [""] * (len(PERF_HEADER) - 2)
+
+    def stars(r):
+        return int(c.num(r[ix["Entry Stars"]], 0) or 0)
+
+    def side(r):
+        return "Over" if str(r[ix["Side"]]).endswith(" Over") else "Under"
+
+    grid = [PERF_HEADER, ["TOTAL", _banner(_stats(rows, ix))] + pad, ["", note] + pad]
+    if weekly:
+        weeks = {}
+        for r in rows:
+            tip = c.parse_utc(r[ix["Tip UTC"]])
+            if tip is not None:
+                d = tip.astimezone(c.ET).date()
+                weeks.setdefault(d - timedelta(days=d.weekday()), []).append(r)
+        if weeks:
+            grid.append(["", "BY WEEK — Monday to Sunday, by the game's Eastern date"] + pad)
+            for wk in sorted(weeks):
+                grid.append(_row(f"Week of {wk:%a %b %d}", "all stats", "all", _stats(weeks[wk], ix)))
+    grid.append(["", "BY STAT AND STAR LEVEL — these rows add up to the yellow TOTAL"] + pad)
+    total_at = len(grid)
+    grid.append(_row("TOTAL", "all stats", "all", _stats(rows, ix)))
+    for bt in c.PROP_MARKETS.values():
+        for s in STAR_LEVELS:
+            grid.append(_row(scope, bt, s, _stats(
+                [r for r in rows if r[ix["Bet Type"]] == bt and stars(r) == s], ix)))
+    grid.append(["", "OVERS vs UNDERS — the same bets, cut by side"] + pad)
+    for sd in ("Over", "Under"):
+        grid.append(_row(scope, f"all stats, {sd}s", "all",
+                         _stats([r for r in rows if side(r) == sd], ix)))
+    grid.append(["", "EACH STAR LEVEL, ALL STATS COMBINED — the same bets, cut by stars"] + pad)
+    for s in STAR_LEVELS:
+        grid.append(_row(scope, "all stats", s, _stats([r for r in rows if stars(r) == s], ix)))
+    return grid, total_at
 
 
 def rebuild_performance(gc) -> None:
     header, rows = c.read_rows(c.open_tab(gc, t.BET_HISTORY_TAB, t.BET_HISTORY_HEADER))
     ix = {h: i for i, h in enumerate(header)}
+    # Current model only: the first-night "nba-props-v0" bets came from a rule
+    # replaced before any game tipped. They stay in Bet History, graded.
     graded = [r for r in rows if str(r[ix["Result"]]).strip() and r[ix["Model"]] == c.MODEL_COHORT]
-    for tab, subset in ((PERF_TAB, [r for r in graded if str(r[ix["Is Primary"]]).upper() == "TRUE"]),
-                        (PERF_ALL_TAB, graded)):
-        side = lambda r: "Over" if str(r[ix["Side"]]).endswith(" Over") else "Under"  # noqa: E731
-        grid = [PERF_HEADER, ["TOTAL", "All", "All", "All"] + _agg(subset, ix)]
-        for bt in c.PROP_MARKETS.values():
-            grid.append(["TOTAL", bt, "All", "All"] + _agg([r for r in subset if r[ix["Bet Type"]] == bt], ix))
-        for sd in ("Over", "Under"):
-            grid.append(["TOTAL", "All", sd, "All"] + _agg([r for r in subset if side(r) == sd], ix))
-        for stars in (3, 4, 5):
-            grid.append(["TOTAL", "All", "All", stars] +
-                        _agg([r for r in subset if int(c.num(r[ix["Entry Stars"]], 0) or 0) == stars], ix))
-        weeks = {}
-        for r in subset:
-            tip = c.parse_utc(r[ix["Tip UTC"]])
-            if tip is None:
-                continue
-            d = tip.astimezone(c.ET).date()
-            weeks.setdefault(d - timedelta(days=d.weekday()), []).append(r)
-        for wk in sorted(weeks, reverse=True):
-            grid.append([f"Week of {wk:%a %b %d}", "All", "All", "All"] + _agg(weeks[wk], ix))
+    primary = [r for r in graded if str(r[ix["Is Primary"]]).upper() == "TRUE"]
+    for tab, scope, subset, note, weekly in (
+        (PERF_TAB, "Primary", primary,
+         "THE RECORD — one bet per player per game: his points, rebounds, assists and threes "
+         "all ride on the same minutes, so they are one opinion, not four.", True),
+        (PERF_ALL_TAB, "All Lines", graded,
+         "DIAGNOSTIC ONLY — every tracked bet, including each one on the Performance tab "
+         "again. Not a record to quote; never add its total to that tab's.", False),
+    ):
+        grid, total_at = build_performance_grid(subset, ix, scope, note, weekly)
         ws = c.open_tab(gc, tab, PERF_HEADER)
-        c.safe_rewrite(ws, grid)
-        c.pin_formats(ws, PERF_HEADER, number_cols=["Units Staked", "Units Result", "Avg CLV Line",
-                                                    "Avg CLV Price (pts)"],
-                      percent_cols=["Win %", "ROI %"])
+        c.safe_rewrite(ws, grid)                     # never clear-then-write
+        c.pin_formats(ws, PERF_HEADER, PERF_NUM_COLS, PERF_PCT_COLS,
+                      number_pattern="0.00", percent_pattern="0.00%")
+        _highlight_total_row(ws, total_at)
+        _conditional_fill(ws, scope)
 
 
 def main() -> int:

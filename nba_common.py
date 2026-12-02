@@ -309,12 +309,13 @@ def read_rows(ws) -> tuple[list[str], list[list]]:
 
 
 def pin_formats(ws, header: list[str], number_cols: list[str] = (),
-                percent_cols: list[str] = ()) -> None:
+                percent_cols: list[str] = (), number_pattern: str = "0.####",
+                percent_pattern: str = "0.0%") -> None:
     """Pin whole columns' number formats on every write: appended rows inherit
     neighbours' formats, and a drifted column parses wrong later."""
     reqs = []
-    for cols, fmt in ((number_cols, {"type": "NUMBER", "pattern": "0.####"}),
-                      (percent_cols, {"type": "PERCENT", "pattern": "0.0%"})):
+    for cols, fmt in ((number_cols, {"type": "NUMBER", "pattern": number_pattern}),
+                      (percent_cols, {"type": "PERCENT", "pattern": percent_pattern})):
         for name in cols:
             if name not in header:
                 continue
