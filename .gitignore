@@ -29,3 +29,6 @@ clv_log.txt
 dfs_*.py
 MainRules*.md
 *handoff_notes.md
+
+# NBA research downloads (box scores, ESPN odds) — data, never committed
+.nba_cache/
