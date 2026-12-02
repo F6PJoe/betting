@@ -126,6 +126,7 @@ def grade_bet_history(gc) -> dict:
         r[ix["Graded"]] = c.iso_utc(now)
         graded += 1
     if graded:
+        t.stamp_rows(header, rows)
         c.safe_rewrite(ws, [header] + rows)
         c.pin_formats(ws, header, t.BET_HISTORY_NUMBERS)
     return {"graded": graded, "waiting": waiting}
@@ -306,23 +307,27 @@ def build_performance_grid(rows: list[list], ix: dict, scope: str, note: str,
 RETIRED_COHORT = "nba-props-v0"
 
 
-def retired_block(rows: list[list], ix: dict) -> list[list]:
+FIRST_NIGHT = "1 Dec old rule"
+
+
+def retired_block(rows: list[list], ix: dict, counted_note: str) -> list[list]:
     """The first-night bets (1 Dec, 6:32 PM pass) came from an EV >= 4% rule
-    that tracked 25% of all props and was replaced before any game tipped.
-    They are NOT the trial record, but they were graded and the owner went
-    looking for them (2 Dec), so they are shown here — below everything, with
-    their own label — instead of only in Bet History."""
+    that bet ~13 props a game and was tightened before any game tipped. They
+    are NOT the trial record, but they were graded and the owner went looking
+    for them (2 Dec), so they are shown here, below everything. Labelled in
+    plain words: "Retired v0" read as if something had broken."""
     if not rows:
         return []
     pad = [""] * (len(PERF_HEADER) - 2)
     side = lambda r: "Over" if str(r[ix["Side"]]).endswith(" Over") else "Under"  # noqa: E731
-    out = [["", "RETIRED FIRST-NIGHT RULE (1 Dec, replaced before tip-off) — graded, but NOT "
-                "part of the trial record and not in any total above"] + pad,
-           _row("Retired v0", "all bets", "all", _stats(rows, ix))]
+    out = [["", "FIRST NIGHT, 1 Dec — bets from the first, looser version of the rule (about 13 a "
+                "game; tightened before tip-off). Graded and shown here, but NOT counted in any "
+                f"total above. {counted_note}"] + pad,
+           _row(FIRST_NIGHT, "all bets", "all", _stats(rows, ix))]
     for bt in c.PROP_MARKETS.values():
-        out.append(_row("Retired v0", bt, "all", _stats([r for r in rows if r[ix["Bet Type"]] == bt], ix)))
+        out.append(_row(FIRST_NIGHT, bt, "all", _stats([r for r in rows if r[ix["Bet Type"]] == bt], ix)))
     for sd in ("Over", "Under"):
-        out.append(_row("Retired v0", f"all stats, {sd}s", "all",
+        out.append(_row(FIRST_NIGHT, f"all stats, {sd}s", "all",
                         _stats([r for r in rows if side(r) == sd], ix)))
     return out
 
@@ -336,17 +341,25 @@ def rebuild_performance(gc) -> None:
     graded = [r for r in rows if str(r[ix["Result"]]).strip() and r[ix["Model"]] == c.MODEL_COHORT]
     primary = [r for r in graded if str(r[ix["Is Primary"]]).upper() == "TRUE"]
     retired = [r for r in rows if str(r[ix["Result"]]).strip() and r[ix["Model"]] == RETIRED_COHORT]
-    for tab, scope, subset, note, weekly, old in (
+    retired_primary = [r for r in retired if str(r[ix["Is Primary"]]).upper() == "TRUE"]
+    stamp = c.fmt_et(c.now_utc())
+    # The two tabs count differently, and saying so ON the tab is the point:
+    # the owner saw 35 here after being told 51 (2 Dec) — both right, unexplained.
+    for tab, scope, subset, note, weekly, old, old_note in (
         (PERF_TAB, "Primary", primary,
-         "THE RECORD — one bet per player per game: his points, rebounds, assists and threes "
-         "all ride on the same minutes, so they are one opinion, not four.", True,
-         [r for r in retired if str(r[ix["Is Primary"]]).upper() == "TRUE"]),
+         f"Updated {stamp} ET. COUNTS ONE BET PER PLAYER PER GAME — {len(primary)} counted of "
+         f"{len(graded)} graded (a player's points, rebounds, assists and threes ride on the "
+         f"same minutes, so they are one opinion). Every bet is on 'Performance (All Lines)'.",
+         True, retired_primary,
+         f"{len(retired_primary)} counted here (one per player per game) of {len(retired)}; "
+         f"all {len(retired)} are on 'Performance (All Lines)'."),
         (PERF_ALL_TAB, "All Lines", graded,
-         "DIAGNOSTIC ONLY — every tracked bet, including each one on the Performance tab "
-         "again. Not a record to quote; never add its total to that tab's.", False, retired),
+         f"Updated {stamp} ET. EVERY BET — {len(graded)} graded, including each one counted on "
+         f"the Performance tab. Use it to see every bet; the Performance tab is the record.",
+         False, retired, f"All {len(retired)} first-night bets."),
     ):
         grid, total_at = build_performance_grid(subset, ix, scope, note, weekly)
-        grid += retired_block(old, ix)
+        grid += retired_block(old, ix, old_note)
         ws = c.open_tab(gc, tab, PERF_HEADER)
         c.safe_rewrite(ws, grid)                     # never clear-then-write
         c.pin_formats(ws, PERF_HEADER, PERF_NUM_COLS, PERF_PCT_COLS,

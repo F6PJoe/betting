@@ -161,6 +161,25 @@ def run_audit(gc, api_key: str) -> list[list]:
     ungraded = [r for r in bh if not str(r[bix["Graded"]]).strip()
                 and (c.parse_utc(r[bix["Tip UTC"]]) or now) <= now - timedelta(hours=30)]
     add("Graded within 30h of tip", not ungraded, len(ungraded), "0")
+    # Owner (2 Dec): graded "well after the last game ends but well before 7 AM",
+    # ready first thing in the morning. From 4 AM Eastern, nothing from the
+    # previous day may still be ungraded.
+    yday = (local - timedelta(days=1)).strftime("%Y-%m-%d")
+    late = [r for r in bh if not str(r[bix["Graded"]]).strip()
+            and c.fmt_et(c.parse_utc(r[bix["Tip UTC"]]))[:10] == yday]
+    if local.hour >= 4 and local.hour < 12:
+        add("Last night fully graded (by 4 AM)", not late, len(late), "0 ungraded",
+            f"bets on {yday}'s games still ungraded" if late else f"all of {yday} graded")
+    # Heartbeat: the loop refreshes Bet History's "Last Run (ET)" every 30 min.
+    if "Last Run (ET)" in bix and bh:
+        try:
+            last = datetime.strptime(str(bh[0][bix["Last Run (ET)"]]), "%Y-%m-%d %I:%M %p").replace(tzinfo=c.ET)
+            age = (now - last).total_seconds() / 60
+            add("Pipeline alive (Bet History 'Last Run')", age <= 45, f"{age:.0f} min ago", "<= 45 min",
+                f"last run {bh[0][bix['Last Run (ET)']]} ET")
+        except ValueError:
+            add("Pipeline alive (Bet History 'Last Run')", False, "never", "<= 45 min",
+                "no run since the column was added", warn_only=True)
 
     # 7. One-sided board: Over share of bets in the last 7 days.
     wk = (local - timedelta(days=7)).strftime("%Y-%m-%d")

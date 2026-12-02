@@ -48,6 +48,10 @@ BET_HISTORY_HEADER = [
     "CLV Line", "CLV Price %",
     # grading
     "Actual", "Minutes Played", "Result", "Units Result", "Graded",
+    # heartbeat (owner request 2026-12-02): when the pipeline last ran, Eastern.
+    # Same on every row; refreshed every grading round (every 30 min), so a
+    # stale value here means the runs have stopped.
+    "Last Run (ET)",
 ]
 BET_HISTORY_NUMBERS = [
     "Entry Line", "Entry Consensus", "Books At Line", "Entry Price", "Entry Stars",
@@ -114,6 +118,47 @@ def _direction(side: str) -> str:
     return "Over" if s.endswith(" Over") else ("Under" if s.endswith(" Under") else "")
 
 
+def conform(header: list[str], rows: list[list], target: list[str]) -> tuple[list[str], list[list]]:
+    """
+    Map rows onto `target` by column NAME, keeping any columns the sheet has
+    that the code does not (a newer schema) at the end. NEVER drops rows.
+
+    Found 2026-12-02: upsert_bet_history used to reset to an EMPTY row list
+    whenever the sheet's header differed from the code's — so the first time
+    a column was added while an older run was still writing, that run would
+    have rewritten Bet History with only its new bets. The same class of loss
+    as the NFL wipe of 2026-09-11.
+    """
+    if header == target:
+        return header, rows
+    extra = [h for h in header if h not in target]
+    new_header = list(target) + extra
+    old = {h: i for i, h in enumerate(header)}
+    return new_header, [[r[old[h]] if h in old and old[h] < len(r) else "" for h in new_header]
+                        for r in rows]
+
+
+def stamp_rows(header: list[str], rows: list[list]) -> None:
+    """Set the 'Last Run (ET)' heartbeat on every row before a full rewrite."""
+    if "Last Run (ET)" in header:
+        i = header.index("Last Run (ET)")
+        stamp = c.fmt_et(c.now_utc())
+        for r in rows:
+            r[i] = stamp
+
+
+def stamp_last_run(gc) -> None:
+    """Refresh just the heartbeat column (one read, one write) — called every
+    grading round so Bet History always shows when the pipeline last ran."""
+    ws = c.open_tab(gc, BET_HISTORY_TAB, BET_HISTORY_HEADER)
+    n = len(ws.col_values(1))
+    if n < 2:
+        return
+    col = BET_HISTORY_HEADER.index("Last Run (ET)") + 1
+    letter = "".join(ch for ch in gspread.utils.rowcol_to_a1(1, col) if ch.isalpha())
+    ws.update([[c.fmt_et(c.now_utc())]] * (n - 1), f"{letter}2:{letter}{n}", value_input_option="RAW")
+
+
 # ── Bet History upsert ────────────────────────────────────────────────────────
 def upsert_bet_history(gc, candidates: list[dict]) -> dict:
     """
@@ -124,9 +169,7 @@ def upsert_bet_history(gc, candidates: list[dict]) -> dict:
     the schedule can never silently stop tracking.
     """
     ws = c.open_tab(gc, BET_HISTORY_TAB, BET_HISTORY_HEADER)
-    header, rows = c.read_rows(ws)
-    if header != BET_HISTORY_HEADER:                    # open_tab guarantees this
-        header, rows = BET_HISTORY_HEADER, []
+    header, rows = conform(*c.read_rows(ws), BET_HISTORY_HEADER)   # never drops rows
     ix = {h: i for i, h in enumerate(header)}
     by_key = {str(r[ix["Bet Key"]]): r for r in rows if str(r[ix["Bet Key"]]).strip()}
     groups = {str(r[ix["Opinion Group"]]) for r in rows if str(r[ix["Opinion Group"]]).strip()}
@@ -189,6 +232,7 @@ def upsert_bet_history(gc, candidates: list[dict]) -> dict:
     rows.sort(key=lambda r: (str(r[ix["Entry Date"]]), str(r[ix["Tip UTC"]]),
                              str(r[ix["Entry Run"]])), reverse=True)
     if added:
+        stamp_rows(header, rows)
         c.safe_rewrite(ws, [header] + rows)          # never clear-then-write
         c.pin_formats(ws, header, BET_HISTORY_NUMBERS)
     if skipped_started:
@@ -215,6 +259,7 @@ def record_close_minutes(gc, event_id: str, minutes_by_player: dict) -> int:
             r[ix["Close Minutes"]] = m
             n += 1
     if n:
+        stamp_rows(header, rows)
         c.safe_rewrite(ws, [header] + rows)
         c.pin_formats(ws, header, BET_HISTORY_NUMBERS)
     return n
@@ -320,6 +365,7 @@ def capture_closing_and_clv(gc) -> dict:
         r[ix["CLV Price %"]] = "" if cp is None else cp
         captured += 1
     if captured:
+        stamp_rows(header, rows)
         c.safe_rewrite(bh, [header] + rows)
         c.pin_formats(bh, header, BET_HISTORY_NUMBERS)
     return {"captured": captured, "pending": pending, "no_snapshot": no_snapshot}

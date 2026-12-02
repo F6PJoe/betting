@@ -102,8 +102,10 @@ def main() -> int:
             gr = g.grade_bet_history(gc)
             if force or gr["graded"] or cap["captured"]:
                 g.rebuild_performance(gc)
-            if force or gr["graded"] or cap["captured"]:
                 log(f"props: closing lines {cap} | grading {gr}")
+            # Heartbeat on Bet History's "Last Run (ET)" column, every round,
+            # so the owner can see at a glance that the pipeline is alive.
+            t.stamp_last_run(gc)
         except Exception as e:                           # noqa: BLE001
             log(f"!! props grading failed ({type(e).__name__}: {e})")
         try:
