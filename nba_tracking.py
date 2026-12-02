@@ -21,7 +21,9 @@ nfl_bet_tracking.py (the spec); the NBA-specific differences are noted inline.
 """
 
 import math
-from datetime import timedelta
+from datetime import datetime, timedelta
+
+import gspread
 
 import nba_common as c
 
@@ -282,9 +284,41 @@ def append_projection_log(gc, rows: list[list]) -> int:
 
 
 def append_runs(gc, rows: list[list]) -> None:
+    """Add run-log rows at the TOP (row 2), newest first — the owner reads this
+    tab to see when the pipeline last ran (2026-12-02), so the latest belongs
+    where the eye lands, not at the bottom of a growing list. Nothing reads it
+    by position: passes_done and the credit total scan every row."""
     if rows:
-        c.open_tab(gc, RUNS_TAB, RUNS_HEADER).append_rows(
-            [[c._clean_cell(v) for v in r] for r in rows], value_input_option="RAW")
+        c.open_tab(gc, RUNS_TAB, RUNS_HEADER).insert_rows(
+            [[c._clean_cell(v) for v in r] for r in rows], row=2, value_input_option="RAW")
+
+
+def _run_time(r, ix):
+    try:
+        return datetime.strptime(str(r[ix["Time (ET)"]]), "%Y-%m-%d %I:%M %p")
+    except ValueError:
+        return datetime.min
+
+
+def sort_runs(gc) -> int:
+    """Re-sort the whole Runs tab newest-first (rows written by an older run
+    that appended at the bottom, or any out-of-order insert). Called once at
+    the start of every run. Never clear-then-write: safe_rewrite."""
+    ws = c.open_tab(gc, RUNS_TAB, RUNS_HEADER)
+    header, rows = c.read_rows(ws)
+    if len(rows) < 2:
+        return len(rows)
+    ix = {h: i for i, h in enumerate(header)}
+    ordered = sorted(rows, key=lambda r: _run_time(r, ix), reverse=True)
+    if ordered != rows:
+        c.safe_rewrite(ws, [header] + ordered)
+    return len(rows)
+
+
+def latest_run(rows: list[list], ix: dict, pass_name: str):
+    """The most recent Runs row of a given pass, by its time — not by position."""
+    mine = [r for r in rows if str(r[ix["Pass"]]) == pass_name]
+    return max(mine, key=lambda r: _run_time(r, ix)) if mine else None
 
 
 def passes_done(gc, days_et: set) -> set:

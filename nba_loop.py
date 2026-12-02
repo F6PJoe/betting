@@ -122,6 +122,10 @@ def main() -> int:
         except Exception as e:                           # noqa: BLE001
             log(f"!! audit failed ({type(e).__name__}: {e})")
 
+    try:
+        t.sort_runs(gc)          # newest first, including rows an older run appended
+    except Exception as e:                               # noqa: BLE001
+        log(f"!! could not sort the Runs tab ({type(e).__name__}: {e})")
     grade_round(force=True)
     audit_round()
     next_grade = c.now_utc() + timedelta(minutes=args.grade_every)

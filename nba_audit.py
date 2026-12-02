@@ -190,7 +190,9 @@ def run_audit(gc, api_key: str) -> list[list]:
             "25%-75%", f"{len(last7)} bets", warn_only=True)
 
     # 8. Totals tracker: checks happening, closes fresh, games graded.
-    tchecks = [r for r in runs if str(r[rix["Pass"]]) == "totals"]
+    # by TIME, not position: the Runs tab is newest-first now (owner, 2 Dec)
+    last_t = t.latest_run(runs, rix, "totals")
+    tchecks = [last_t] if last_t else []
     try:
         import nba_totals as tt
         if tt.in_window(local):
@@ -224,7 +226,8 @@ def run_audit(gc, api_key: str) -> list[list]:
         add("Totals tracker readable", False, "error", "", f"{type(e).__name__}: {e}", warn_only=True)
 
     # 9. Level factors from the latest pass.
-    lf = [r for r in runs if str(r[rix["Pass"]]) == "entry"]
+    last_e = t.latest_run(runs, rix, "entry")
+    lf = [last_e] if last_e else []
     if lf:
         txt = str(lf[-1][rix["Level Factors"]])
         vals = [c.num(p.split("=")[1].split("(")[0]) for p in txt.split() if "=" in p]
