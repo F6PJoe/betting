@@ -17,6 +17,10 @@ right moments itself:
          Joe's latest minutes (the "lineup changed after entry" flag).
   After each tip: capture closing lines (free). At start: grade + Performance
   (free, ESPN box scores).
+  TOTALS every 15 min from 9 AM to 1 AM Eastern: one 1-credit check of every
+  game's total (the opening-totals shadow test, nba_totals.py). Inside that
+  window the loop stays alive until its job budget ends and a queued firing
+  takes over; outside it, it behaves exactly as before.
 
 IDEMPOTENCY is keyed on the work's own output: a pass counts as done only when
 its row is in the Runs tab, and that row is written last. A firing that lands
@@ -37,6 +41,8 @@ import nba_common as c
 import nba_grade as g
 import nba_props as p
 import nba_schedule as s
+import nba_team_model as tm
+import nba_totals as tt
 import nba_tracking as t
 
 
@@ -88,6 +94,10 @@ def main() -> int:
         g.rebuild_performance(gc)
     except Exception as e:                               # noqa: BLE001
         log(f"!! grading step failed ({type(e).__name__}: {e}) — continuing to the passes")
+    try:
+        log(f"totals tracker: {tt.capture_and_grade(gc)}")
+    except Exception as e:                               # noqa: BLE001
+        log(f"!! totals grading failed ({type(e).__name__}: {e}) — continuing")
 
     last_capture_tip = None
     warned_missed = set()
@@ -95,12 +105,28 @@ def main() -> int:
     # must not spin); one that RAISED is retried once, then given up — a
     # persistent error must not spend 4 credits per game on every iteration.
     attempted, failures = set(), {}
+    # Totals tracker: one 1-credit check every 15 minutes inside 9 AM - 1 AM ET.
+    model, model_day, next_totals = None, None, c.now_utc()
     while True:
         now = c.now_utc()
+        now_et = now.astimezone(c.ET)
+        window = tt.in_window(now_et)
+        if window and now >= next_totals:
+            if model_day != now_et.date():
+                try:
+                    model = tm.build_today(now_et.date())
+                    model_day = now_et.date()
+                    log(f"team model refitted (games through {model.last_game})")
+                except Exception as e:                   # noqa: BLE001
+                    log(f"!! team model failed ({type(e).__name__}: {e}) — lines logged without it")
+            try:
+                tt.check(gc, key, model)
+            except Exception as e:                       # noqa: BLE001
+                log(f"!! totals check failed ({type(e).__name__}: {e})")
+            next_totals = now + timedelta(minutes=tt.CHECK_EVERY_MIN)
         games, _ = s.slate(key)                          # free calls only
         # Yesterday's markers too: a pass for a game near midnight can be logged
         # on the previous ET date.
-        now_et = now.astimezone(c.ET)
         done = t.passes_done(gc, {now_et.strftime("%Y-%m-%d"),
                                   (now_et - timedelta(days=1)).strftime("%Y-%m-%d")})
         due_entry, due_close, nxt, missed = plan(games, done, now, args.entry_lead, args.close_lead)
@@ -133,20 +159,26 @@ def main() -> int:
         if tipped and max(tipped) != last_capture_tip:
             last_capture_tip = max(tipped)
             log(f"closing lines: {t.capture_closing_and_clv(gc)}")
+            try:
+                log(f"totals tracker: {tt.capture_and_grade(gc)}")
+            except Exception as e:                       # noqa: BLE001
+                log(f"!! totals capture failed ({type(e).__name__}: {e})")
 
         if due_entry or due_close:
             continue                                      # re-plan immediately
         remaining = deadline - time.monotonic()
-        if nxt is None:
+        # Next thing to do: a props pass, or (inside the window) a totals check.
+        wake = min([x for x in (nxt, next_totals if window else None) if x is not None], default=None)
+        if wake is None:
             log("nothing left to do today — exiting")
             return 0
-        wait = (nxt - c.now_utc()).total_seconds()
-        if wait > args.stay_within * 3600:
-            log(f"next pass {c.fmt_et(nxt)} is more than {args.stay_within}h away — exiting; "
+        wait = (wake - c.now_utc()).total_seconds()
+        if not window and wait > args.stay_within * 3600:
+            log(f"next pass {c.fmt_et(wake)} is more than {args.stay_within}h away — exiting; "
                 f"a later firing picks it up")
             return 0
         if wait > remaining - 60:
-            log(f"next pass {c.fmt_et(nxt)} is beyond this job's budget — exiting cleanly; "
+            log(f"next action {c.fmt_et(wake)} is beyond this job's budget — exiting cleanly; "
                 f"a queued firing takes over")
             return 0
         time.sleep(max(10, min(wait, args.max_sleep * 60)))

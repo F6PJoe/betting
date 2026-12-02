@@ -165,7 +165,41 @@ def run_audit(gc, api_key: str) -> list[list]:
         add("Board not one-sided (Over share, 7 days)", 0.25 <= overs <= 0.75, f"{overs:.0%}",
             "25%-75%", f"{len(last7)} bets", warn_only=True)
 
-    # 8. Level factors from the latest pass.
+    # 8. Totals tracker: checks happening, closes fresh, games graded.
+    tchecks = [r for r in runs if str(r[rix["Pass"]]) == "totals"]
+    try:
+        import nba_totals as tt
+        if tt.in_window(local):
+            last = None
+            if tchecks:
+                try:
+                    last = datetime.strptime(str(tchecks[-1][rix["Time (ET)"]]),
+                                             "%Y-%m-%d %I:%M %p").replace(tzinfo=c.ET)
+                except ValueError:
+                    last = None
+            age = (now - last).total_seconds() / 60 if last else None
+            add("Totals checks running (every 15 min, 9 AM-1 AM)", age is not None and age <= 35,
+                "never" if age is None else f"{age:.0f} min ago", "<= 35 min",
+                "GitHub may not have delivered a firing", warn_only=True)
+        if tchecks:
+            note = str(tchecks[-1][rix["Note"]])
+            add("Totals model data current", "model through" in note and "None" not in note,
+                note.split("model through")[-1].strip() if "model through" in note else "unknown",
+                "games through yesterday", "box scores refresh ~7:20 AM ET", warn_only=True)
+        th, trows = c.read_rows(c.open_tab(gc, tt.TRACKER_TAB, tt.TRACKER_HEADER))
+        ti = {k: i for i, k in enumerate(th)}
+        recent_t = [r for r in trows if now - timedelta(hours=36) <= (c.parse_utc(r[ti["Tip UTC"]]) or now)
+                    <= now - timedelta(hours=1)]
+        stale = [r[ti["Game"]] for r in recent_t if str(r[ti["Close Fresh"]]) != "TRUE"]
+        add("Totals: closing line from the last 20 min before tip (36h)", not stale, len(stale), "0",
+            "; ".join(stale[:5]), warn_only=True)
+        ungraded_t = [r for r in trows if not str(r[ti["Graded"]]).strip()
+                      and (c.parse_utc(r[ti["Tip UTC"]]) or now) <= now - timedelta(hours=30)]
+        add("Totals graded within 30h of tip", not ungraded_t, len(ungraded_t), "0")
+    except Exception as e:                               # noqa: BLE001
+        add("Totals tracker readable", False, "error", "", f"{type(e).__name__}: {e}", warn_only=True)
+
+    # 9. Level factors from the latest pass.
     lf = [r for r in runs if str(r[rix["Pass"]]) == "entry"]
     if lf:
         txt = str(lf[-1][rix["Level Factors"]])

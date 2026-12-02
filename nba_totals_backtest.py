@@ -308,6 +308,21 @@ def evaluate(pred: pd.DataFrame, odds: dict, label: str) -> None:
                         "total_close", "total ", (2, 4, 6, 8)):
         if line:
             print(line)
+    # RE-LEVELLED, as the live tracker runs it (nba_team_model.LEVEL_DAYS):
+    # minus the median (model - opener) over the previous 14 days of games.
+    df = df.sort_values("date").reset_index(drop=True)
+    off = []
+    for r in df.itertuples():
+        prior = df[(df.date < r.date) & (df.date >= r.date - timedelta(days=14))]
+        off.append(float((prior.model_total - prior.total_open).median()) if len(prior) >= 20 else 0.0)
+    df["model_total_lv"] = df.model_total - np.array(off)
+    b3, s3 = slope(df.model_total_lv - df.total_open, df.total_close - df.total_open)
+    print(f"  RE-LEVELLED (live tracker's version): line moves toward us slope {b3:+.3f} "
+          f"+/- {s3:.3f} (t {b3 / s3:+.1f})")
+    for line in bet_sim(df, "model_total_lv", "total_open", "actual_total", "over_open",
+                        "under_open", "total_close", "total*", (3, 4, 5, 6)):
+        if line:
+            print(line)
     # (namedtuple fields cannot start with "_", so plain names)
     df["price_home_open"] = df["home_spread_odds_open"]
     df["price_away_open"] = df["away_spread_odds_open"]

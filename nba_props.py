@@ -101,7 +101,12 @@ MIN_EV_PCT = 3.0
 MIN_STARS_TO_TRACK = 3
 
 # Credit guards. The plan is shared with NFL (20,000/month, resets on the 1st).
-NBA_MONTHLY_CAP = 2500           # Jan worst case is ~1,900 (236 games x 8)
+# NBA total = props (~1,900 in January, 236 games x 8) + the totals tracker
+# (~2,000: 64 one-credit checks a day). Raised from 2,500 to 4,500 on
+# 2026-12-01 when the tracker was added (owner's call: check lines every 15
+# minutes, not once a day). December worst case with NFL at its maximum:
+# ~10,500 + ~3,600 = ~14,100 of 20,000.
+NBA_MONTHLY_CAP = 4500
 SHARED_RESERVE = 2000            # never spend NBA credits below this remaining
 
 _N = NormalDist()
