@@ -7,10 +7,11 @@ name: NBA Props (trial)
 #
 # ONE RUN IS ALWAYS ALIVE (2026-12-02)
 # ------------------------------------
-# GitHub rations this repo's SCHEDULED starts: the NBA cron below asked for 7
-# in 24 hours and got 1, at 4:46 PM — so 1 Dec's bets sat ungraded until the
-# next evening. The owner needs grading done overnight, ready first thing in
-# the morning. So the cron is now only a BACKUP starter. Each run lasts its full
+# GitHub rations this repo's SCHEDULED starts: the NBA cron asked for 7 in 24
+# hours and got 1, at 4:46 PM — so 1 Dec's bets sat ungraded until the next
+# evening. The owner needs grading done overnight, ready first thing in the
+# morning. So GitHub's own schedule is GONE (removed 2 Dec at Joe's request,
+# once his cron-job.org job was enabled). Each run lasts its full
 # budget (nba_loop.py: totals every 15 min 9 AM-1 AM, props entry/close passes,
 # grading every 30 min, Pipeline Health every hour) and its LAST step
 # (nba_chain.py) starts the next run through workflow_dispatch — the one event
@@ -21,8 +22,9 @@ name: NBA Props (trial)
 # To stop everything: GitHub -> Actions -> NBA Props (trial) -> "..." ->
 # Disable workflow.
 #
-# :26 — off :00 and :30 (the most contested minutes) and off every NFL minute
-# (:03/:18/:33/:48, :07/:22/:37/:52, :11, :17, :41, :47).
+# cron-job.org (Joe's account) starts it at minute 26 of hours 0, 2 and 8-22
+# Eastern, every day; the full schedule and request settings are on the "NBA
+# Cron Schedule" page: https://claude.ai/artifact/9tVWy2g79UUd98xAKZpYhp
 #
 # COST: props are 4 credits per game per pass (4 markets; 10 books bill as one
 # region), 4 passes a game since 2 Dec: ~3,200-3,800 a month. The totals tracker is 1 credit every
@@ -32,12 +34,13 @@ name: NBA Props (trial)
 # public repo.
 
 # THREE WAYS A RUN STARTS, none of which needs the owner:
-#   push      — any push of NBA code to main starts a run. Pushes are reliable
-#               events (cron is what GitHub rations), so deploying a change
-#               also (re)starts the chain — no manual "Run workflow" needed
-#               (owner, 2 Dec: "can't github run it on its own?").
-#   dispatch  — nba_chain.py starts the next run from the end of each run.
-#   schedule  — the cron, kept only as a backup starter.
+#   dispatch  — cron-job.org, 17 times a day (the schedule above), and
+#               nba_chain.py starting the next run from the end of each run.
+#               Both use workflow_dispatch, which GitHub does not ration.
+#   push      — any push of NBA code to main starts a run, so deploying a
+#               change also (re)starts the chain (owner, 2 Dec: "can't github
+#               run it on its own?").
+#   (GitHub's own schedule was removed 2 Dec — see the note above.)
 # Every start queues behind a running one (concurrency group), so they never
 # overlap and never double up.
 on:
@@ -46,8 +49,6 @@ on:
     paths:
       - 'nba_*.py'
       - '.github/workflows/nba_props.yml'
-  schedule:
-    - cron: '26 14,16,18,20,22,0,2 * * *'
   workflow_dispatch:
 
 # actions: write lets the last step start the next run (nba_chain.py).
