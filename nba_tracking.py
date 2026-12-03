@@ -229,7 +229,7 @@ def upsert_bet_history(gc, candidates: list[dict]) -> dict:
                        ("Entry EV %", "ev_pct"), ("Entry Minutes", "minutes")):
             v = c.num(cand.get(k))
             put(col, "" if v is None else v)
-        put("Entry Book", cand.get("book", ""))
+        put("Entry Book", c.book_name(cand.get("book", "")))
         put("Entry Status", cand.get("status", ""))
         rows.append(new)
         by_key[key] = new
@@ -238,6 +238,9 @@ def upsert_bet_history(gc, candidates: list[dict]) -> dict:
     rows.sort(key=lambda r: (str(r[ix["Entry Date"]]), str(r[ix["Tip UTC"]]),
                              str(r[ix["Entry Run"]])), reverse=True)
     if added:
+        # Readable book names on older rows too (they were written as API keys).
+        for r in rows:
+            r[ix["Entry Book"]] = c.book_name(r[ix["Entry Book"]])
         stamp_rows(header, rows)
         c.safe_rewrite(ws, [header] + rows)          # never clear-then-write
         c.pin_formats(ws, header, BET_HISTORY_NUMBERS)
@@ -428,7 +431,7 @@ def rebuild_board(gc) -> int:
     grid = [BOARD_HEADER]
     for r in live:
         grid.append([r[ix["Tip (ET)"]], r[ix["Game"]], r[ix["Player"]], r[ix["Bet On"]],
-                     r[ix["Entry Price"]], r[ix["Entry Book"]], r[ix["Entry Stars"]],
+                     r[ix["Entry Price"]], c.book_name(r[ix["Entry Book"]]), r[ix["Entry Stars"]],
                      r[ix["Entry Units"]], r[ix["Entry Model"]], r[ix["Entry Market"]],
                      r[ix["Entry Projection"]], r[ix["Entry EV %"]], r[ix["Entry Minutes"]],
                      r[ix["Entry Status"]], r[ix["Is Primary"]]])

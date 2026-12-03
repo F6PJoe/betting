@@ -194,7 +194,7 @@ def check(gc, api_key: str, model) -> dict:
             line, price, book = sm["over"] if side == "Over" else sm["under"]
             first = c.parse_utc(r[ix["First Seen UTC"]]) or now
             for col, val in (("Shadow Side", side), ("Shadow Line", line), ("Shadow Price", price),
-                             ("Shadow Book", book), ("Shadow At (ET)", c.fmt_et(now)),
+                             ("Shadow Book", c.book_name(book)), ("Shadow At (ET)", c.fmt_et(now)),
                              ("Shadow Gap", abs(gap)),
                              ("Mins After Open", round((now - first).total_seconds() / 60))):
                 r[ix[col]] = val

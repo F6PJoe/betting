@@ -9,7 +9,7 @@ WHAT THE NBA MODEL IS (v1, approved 2026-12-01)
 -----------------------------------------------
 Player props — Points, Rebounds, Assists, Threes — priced off the
 "Stats (model only)" tab of Joe's NBA Projections sheet, against real lines
-from five books, in a 3-week UNPUBLISHED trial.
+from ten sportsbooks (five until 2026-12-02), in a 3-week UNPUBLISHED trial.
 
 Why that tab and not his main "Stats" tab: the main tab blends the books' own
 prop lines in at 50% (Joe confirmed 2026-11-29: "best for DFS"), so betting it
@@ -44,9 +44,28 @@ JOE_UPDATED_TAB = "Updated"
 # ── Odds API ──────────────────────────────────────────────────────────────────
 ODDS_BASE = "https://api.the-odds-api.com/v4"
 SPORT = "basketball_nba"
-# NFL's five books. Up to 10 books bill as ONE region, so five costs the same
-# as one. Measured 2026-11-29 and 2026-12-01: all five post NBA player props.
-BOOKS = "fanduel,draftkings,betmgm,betrivers,espnbet"
+# TEN books — the most that still bills as ONE region, so ten cost exactly what
+# five did. Measured 2026-12-02 on SAC@PHX: a 10-book props pull cost 4 credits
+# (the same as 5 books), all five added books posted all four prop markets, and
+# an added book beat our original five on 9% of 96 shared prices, by ~1.1
+# points of win probability each time (Caesars most often). Better prices for
+# the bets and a steadier market average, free. Added on the owner's yes.
+# (NFL keeps its own five-book list in nfl_fetch_odds.py — untouched.)
+BOOKS = ("fanduel,draftkings,betmgm,betrivers,espnbet,"
+         "williamhill_us,fanatics,hardrockbet,ballybet,betparx")
+# What the owner and subscribers call them (the API's keys mean nothing to a
+# reader: Caesars is "williamhill_us"). Used wherever a book name is shown.
+BOOK_NAMES = {
+    "fanduel": "FanDuel", "draftkings": "DraftKings", "betmgm": "BetMGM",
+    "betrivers": "BetRivers", "espnbet": "ESPN BET", "williamhill_us": "Caesars",
+    "fanatics": "Fanatics", "hardrockbet": "Hard Rock Bet", "ballybet": "Bally Bet",
+    "betparx": "BetParx",
+}
+
+
+def book_name(key) -> str:
+    """Readable sportsbook name for display; unknown keys pass through."""
+    return BOOK_NAMES.get(str(key), str(key))
 # Cost = markets returned x regions per event call. Measured: 5 markets = 5
 # credits, so these four cost 4 per game per pass (8 per game: entry + close).
 # Combined points+rebounds+assists is left out of v1 on purpose — it is a sum of
