@@ -101,12 +101,13 @@ MIN_EV_PCT = 3.0
 MIN_STARS_TO_TRACK = 3
 
 # Credit guards. The plan is shared with NFL (20,000/month, resets on the 1st).
-# NBA total = props (~1,900 in January, 236 games x 8) + the totals tracker
-# (~2,000: 64 one-credit checks a day). Raised from 2,500 to 4,500 on
-# 2026-12-01 when the tracker was added (owner's call: check lines every 15
-# minutes, not once a day). December worst case with NFL at its maximum:
-# ~10,500 + ~3,600 = ~14,100 of 20,000.
-NBA_MONTHLY_CAP = 4500
+# NBA total = props, 4 passes x 4 credits a game (January: 236 games x 16 =
+# ~3,800) + the totals tracker (~2,000: 64 one-credit checks a day).
+#   2,500 -> 4,500 on 2026-12-01 when the totals tracker was added
+#   4,500 -> 6,500 on 2026-12-02 when the two look passes were added (owner:
+#            "utilize these credits as best I can"). December worst case with
+#            NFL at its maximum: ~10,500 + ~5,200 = ~15,700 of 20,000.
+NBA_MONTHLY_CAP = 6500
 SHARED_RESERVE = 2000            # never spend NBA credits below this remaining
 
 _N = NormalDist()
@@ -391,10 +392,20 @@ def nba_credits_this_month(gc) -> int:
 def run_pass(gc, api_key: str, events: list[dict], pass_name: str,
              cached: dict | None = None, write: bool = True) -> dict:
     """
-    One pass ('entry' or 'close') over the given games. `cached` maps event_id
-    -> props JSON for a no-credit dry run; write=False prints instead of logging.
+    One pass over the given games. `cached` maps event_id -> props JSON for a
+    no-credit dry run; write=False prints instead of logging.
+
+      look-4h  ~4 hours before tip    record only — no bets
+      entry    ~90 min before tip     the only pass that creates bets
+      look-30  ~30 min before tip     record only — no bets
+      close    ~5 min before tip      the closing line, and Joe's latest minutes
+
+    The two LOOK passes were added 2026-12-02 (owner: use the spare credits for
+    the best model): with prices at four points before tip, the trial can show
+    WHEN our edge is biggest — when subscribers should bet — instead of only
+    measuring the one time we picked. ~8 credits a game, ~1,600 a month.
     """
-    assert pass_name in ("entry", "close")
+    assert pass_name in t.PASS_NAMES
     summary = {"events": 0, "credits": 0, "priced": 0, "qualified": 0, "added": 0}
     if not events:
         return summary
@@ -456,7 +467,8 @@ def run_pass(gc, api_key: str, events: list[dict], pass_name: str,
             qualified = (pass_name == "entry" and not it["reason"]
                          and b.get("stars", 0) >= MIN_STARS_TO_TRACK)
             reason = it["reason"] or ("" if qualified else
-                                      ("below threshold" if pass_name == "entry" else "close pass"))
+                                      ("below threshold" if pass_name == "entry"
+                                       else f"{pass_name} pass (no bets)"))
             n_q += qualified
             proj_rows.append([
                 local.strftime("%Y-%m-%d"), local.strftime("%H:%M"), pass_name, ev["event_id"],
@@ -506,10 +518,11 @@ def run_pass(gc, api_key: str, events: list[dict], pass_name: str,
         res = t.upsert_bet_history(gc, candidates)
         summary["added"] = res["added"]
         t.rebuild_board(gc)
-    else:
+    elif pass_name == "close":
         mins = {k[0]: c.num(v.get("Min")) for k, v in joe["model"].items()}
         for ev, *_ in per_event:
             t.record_close_minutes(gc, ev["event_id"], mins)
+    # look passes: the Line Log and Projection Log rows above are the whole point
     # Runs rows LAST: they are the idempotency marker, so they must only exist
     # once everything above has been written.
     t.append_runs(gc, [ev.pop("_run") for ev, *_ in per_event if "_run" in ev])

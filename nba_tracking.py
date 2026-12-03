@@ -27,6 +27,10 @@ import gspread
 
 import nba_common as c
 
+# Props passes per game, earliest first. Only "entry" creates bets; the two
+# "look" passes record prices so the trial can show WHEN the edge is biggest.
+PASS_NAMES = ("look-4h", "entry", "look-30", "close")
+
 BET_HISTORY_TAB = "Bet History"
 LINE_LOG_TAB = "Line Log"
 PROJECTION_LOG_TAB = "Projection Log"
@@ -330,7 +334,7 @@ def passes_done(gc, days_et: set) -> set:
     ix = {h: i for i, h in enumerate(header)}
     done = set()
     for r in rows:
-        if str(r[ix["Time (ET)"]])[:10] in days_et and str(r[ix["Pass"]]) in ("entry", "close"):
+        if str(r[ix["Time (ET)"]])[:10] in days_et and str(r[ix["Pass"]]) in PASS_NAMES:
             done.add((str(r[ix["Pass"]]), str(r[ix["Event ID"]])))
     return done
 

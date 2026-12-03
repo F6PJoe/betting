@@ -4,10 +4,13 @@ nba_loop.py — one long NBA run that does everything at the right moments.
     python nba_loop.py --max-minutes 320
 
 WHAT IT DOES
-  ENTRY   ~90 min before each OFFICIAL tip — after that game's injury report,
+  LOOK    ~4 hours before each OFFICIAL tip — prices recorded, no bets.
+  ENTRY   ~90 min before each official tip — after that game's injury report,
           while Joe's sheet refreshes every 15 minutes. Creates the props bets.
+  LOOK    ~30 min before each official tip — prices recorded, no bets.
   CLOSE   ~5 min before each official tip — the closing line for CLV, and
           Joe's latest minutes (the "lineup changed after entry" flag).
+  (The two LOOK passes, 2 Dec, show when in the day the edge is biggest.)
   TOTALS  every 15 min from 9 AM to 1 AM Eastern: one 1-credit check of every
           game's total (the opening-totals shadow test, nba_totals.py).
   GRADE   every 30 minutes, around the clock: closing lines, final scores,
@@ -48,29 +51,39 @@ def log(msg: str) -> None:
     print(f"[{c.now_utc().astimezone(c.ET):%H:%M:%S} ET] {msg}", flush=True)
 
 
-def plan(games, done, now, entry_lead, close_lead):
-    """(due_entry, due_close, next_action_time, missed_entries) for this moment."""
-    due_entry, due_close, missed, nxt = [], [], [], None
+# Each props pass runs inside a window measured back from the OFFICIAL tip:
+# (first moment it may run, last moment it may still run), in minutes before tip.
+# A pass whose window has passed is skipped, never run late — a "4-hour" price
+# taken at T-2h would quietly mislabel the timing study.
+PASS_WINDOWS = {
+    "look-4h": (240, 100),    # recorded only
+    "entry":   (90, 10),      # creates the bets
+    "look-30": (30, 12),      # recorded only
+    "close":   (8, 0),        # the closing line (aims at T-5)
+}
+# When several are due at once, the most time-critical goes first.
+PASS_ORDER = ("close", "look-30", "entry", "look-4h")
+
+
+def plan(games, done, now):
+    """({pass: [games due]}, next_action_time, missed_entries) for this moment."""
+    due, missed, nxt = {p: [] for p in PASS_WINDOWS}, [], None
     for gm in games:
         tip = gm["tip_utc"]
         if tip <= now:
             continue
-        entry_at = tip - timedelta(minutes=entry_lead)
-        close_at = tip - timedelta(minutes=close_lead)
-        latest_entry = tip - timedelta(minutes=close_lead + 5)
-        if ("entry", gm["event_id"]) not in done:
-            if entry_at <= now < latest_entry:
-                due_entry.append(gm)
-            elif now >= latest_entry:
-                missed.append(gm)
+        for name, (start, end) in PASS_WINDOWS.items():
+            if (name, gm["event_id"]) in done:
+                continue
+            opens, closes = tip - timedelta(minutes=start), tip - timedelta(minutes=end)
+            if opens <= now < closes:
+                due[name].append(gm)
+            elif now >= closes:
+                if name == "entry":
+                    missed.append(gm)
             else:
-                nxt = min(nxt or entry_at, entry_at)
-        if ("close", gm["event_id"]) not in done:
-            if close_at - timedelta(minutes=3) <= now:
-                due_close.append(gm)
-            else:
-                nxt = min(nxt or close_at, close_at)
-    return due_entry, due_close, nxt, missed
+                nxt = min(nxt or opens, opens)
+    return due, nxt, missed
 
 
 def next_window_start(now):
@@ -85,8 +98,6 @@ def next_window_start(now):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--max-minutes", type=int, default=320)
-    ap.add_argument("--entry-lead", type=int, default=90, help="minutes before official tip")
-    ap.add_argument("--close-lead", type=int, default=5, help="minutes before official tip")
     ap.add_argument("--max-sleep", type=int, default=5, help="minutes between checks")
     ap.add_argument("--grade-every", type=int, default=30, help="minutes between grading rounds")
     ap.add_argument("--audit-every", type=int, default=60, help="minutes between health checks")
@@ -167,17 +178,18 @@ def main() -> int:
         except Exception as e:                           # noqa: BLE001
             log(f"!! schedule / run log unavailable ({type(e).__name__}: {e})")
             games, done = [], set()
-        due_entry, due_close, nxt, missed = plan(games, done, now, args.entry_lead, args.close_lead)
-        due_entry = [x for x in due_entry if ("entry", x["event_id"]) not in attempted]
-        due_close = [x for x in due_close if ("close", x["event_id"]) not in attempted]
+        due_by_pass, nxt, missed = plan(games, done, now)
         for gm in missed:
             if gm["event_id"] not in warned_missed:
                 warned_missed.add(gm["event_id"])
                 log(f"entry window missed for {gm['game']} (tip {c.fmt_et(gm['tip_utc'])}) — "
                     f"no bets on it; the audit reports this")
-        for pass_name, due in (("close", due_close), ("entry", due_entry)):
+        any_due = False
+        for pass_name in PASS_ORDER:
+            due = [x for x in due_by_pass[pass_name] if (pass_name, x["event_id"]) not in attempted]
             if not due:
                 continue
+            any_due = True
             log(f"{pass_name.upper()} pass: {', '.join(x['game'] for x in due)}")
             try:
                 p.run_pass(gc, key, due, pass_name)
@@ -205,7 +217,7 @@ def main() -> int:
             audit_round()
             next_audit = now + timedelta(minutes=args.audit_every)
 
-        if due_entry or due_close:
+        if any_due:
             continue                                      # re-plan immediately
         remaining = deadline - time.monotonic()
         if remaining < 90:

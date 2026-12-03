@@ -111,7 +111,7 @@ def run_audit(gc, api_key: str) -> list[list]:
     done = set()
     for r in runs:
         pname = str(r[rix["Pass"]])
-        if pname not in ("entry", "close") or " @ " not in str(r[rix["Game"]]):
+        if pname not in t.PASS_NAMES or " @ " not in str(r[rix["Game"]]):
             continue
         away_name, home_name = str(r[rix["Game"]]).split(" @ ", 1)
         done.add((pname, c.team_code(home_name), c.team_code(away_name), str(r[rix["Tip (ET)"]])[:10]))
@@ -131,6 +131,28 @@ def run_audit(gc, api_key: str) -> list[list]:
         "; ".join(no_entry[:6]))
     add("Every tipped game had a close pass (36h)", not no_close, len(no_close), "0",
         "; ".join(no_close[:6]))
+    # The two record-only passes (added 2 Dec) feed the timing study. Missing one
+    # loses a data point, not a bet, so it warns rather than fails. Only games
+    # that tipped after the passes went live are expected to have them.
+    looks_live = datetime(2026, 12, 3, 9, 0, tzinfo=c.ET)
+    for look in ("look-4h", "look-30"):
+        gaps = [g for k, g in tipped.items() if (look, *k) not in done
+                and datetime.strptime(g.rsplit("(", 1)[1].rstrip(")"), "%Y-%m-%d %I:%M %p")
+                .replace(tzinfo=c.ET) >= looks_live]
+        add(f"Every tipped game had its {look} price check (36h)", not gaps, len(gaps), "0",
+            "; ".join(gaps[:6]), warn_only=True)
+
+    # Google Sheets caps a spreadsheet at 10 million cells. The logs grow every
+    # pass (4 props passes a game since 2 Dec), so warn well before the wall.
+    try:
+        meta = c.spreadsheet(gc, c.NBA_SHEET_ID).fetch_sheet_metadata()
+        cells = sum(sh["properties"]["gridProperties"]["rowCount"] * sh["properties"]["gridProperties"]["columnCount"]
+                    for sh in meta.get("sheets", []))
+        add("Sheet size (Google's limit is 10,000,000 cells)", cells < 7_000_000, f"{cells:,}",
+            "< 7,000,000", "past this, older Line Log / Projection Log rows need archiving",
+            warn_only=cells < 9_000_000)
+    except Exception as e:                               # noqa: BLE001
+        add("Sheet size readable", False, "error", "", f"{type(e).__name__}: {e}", warn_only=True)
 
     # 5. Name matching to Joe's sheet (today's passes).
     today = local.strftime("%Y-%m-%d")
