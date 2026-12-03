@@ -96,11 +96,23 @@ def main() -> int:
     while now.hour < args.target_hour:
         remaining = args.wait_minutes - waited
         if remaining <= 0:
-            print(f"  too early — waiting for {args.target_hour}:00 local"
-                  f" (wait budget {args.wait_minutes} min exhausted)",
-                  file=sys.stderr)
-            print("run=false")
-            return 0
+            # RUN ANYWAY (2026-12-02). This used to print run=false and exit,
+            # which threw the firing away. That cost two full days: on 1 Dec no
+            # firing arrived at all, and the one that arrived on 2 Dec came at
+            # 04:30 ET — a very late delivery of an earlier scheduled firing —
+            # was judged "too early" for the 7 AM target, waited out its budget
+            # and was discarded. The odds tab went 46.9 hours stale and the
+            # audit showed 0 of 510 quotes on a future kickoff.
+            #
+            # At a ~2% delivery rate a firing in hand is worth far more than a
+            # better-timed hypothetical one. Pricing an NFL board at 04:30 is
+            # mildly worse than at 07:00; pricing it never is a lost day. The
+            # target hour is still worth waiting for when it is close, which is
+            # what the budget above does — it just must not be a veto.
+            print(f"  still before {args.target_hour}:00 local after waiting "
+                  f"{args.wait_minutes} min — running anyway rather than "
+                  f"discarding the firing", file=sys.stderr)
+            break
         nap = min(5, remaining)
         print(f"  too early at {now:%H:%M} — holding {nap} min for "
               f"{args.target_hour}:00 local", file=sys.stderr)
