@@ -29,7 +29,7 @@ name: NBA Props (trial)
 # COST: props are 4 credits per game per pass (4 markets; 10 books bill as one
 # region), 4 passes a game since 2 Dec: ~3,200-3,800 a month. The totals tracker is 1 credit every
 # 15 minutes from 9 AM to 1 AM Eastern: ~2,000 a month. Grading and the audit
-# are free. nba_props.py refuses to spend past 4,500 NBA credits in a month or
+# are free. nba_props.py refuses to spend past 6,500 NBA credits in a month or
 # when the shared plan is below 2,000 remaining. Actions minutes are free on a
 # public repo.
 
