@@ -59,14 +59,18 @@ BET_HISTORY_HEADER = [
     # stale value here means the runs have stopped.
     "Last Run (ET)",
 ]
-BET_HISTORY_NUMBERS = [
-    "Entry Line", "Entry Consensus", "Books At Line", "Entry Price", "Entry Stars",
-    "Entry Units", "Entry Model", "Entry Market", "Entry Projection", "Entry Prob",
-    "Entry Fair Prob", "Entry Edge pp", "Entry Model Edge pp", "Entry EV %", "Entry Minutes",
-    "Close Minutes",
-    "Closing Line", "Closing Price", "CLV Line", "CLV Price %", "Actual",
-    "Minutes Played", "Units Result",
-]
+# column -> display pattern (see nba_common.FMT_*). Display only: reads are unformatted.
+BET_HISTORY_NUMBERS = {
+    "Entry Line": c.FMT_DEC, "Entry Consensus": c.FMT_DEC, "Books At Line": c.FMT_INT,
+    "Entry Price": c.FMT_PRICE, "Entry Stars": c.FMT_INT, "Entry Units": c.FMT_DEC,
+    "Entry Model": c.FMT_ONE, "Entry Market": c.FMT_TWO, "Entry Projection": c.FMT_TWO,
+    "Entry Prob": c.FMT_PROB, "Entry Fair Prob": c.FMT_PROB, "Entry Edge pp": c.FMT_TWO,
+    "Entry Model Edge pp": c.FMT_TWO, "Entry EV %": c.FMT_TWO, "Entry Minutes": c.FMT_ONE,
+    "Close Minutes": c.FMT_ONE,
+    "Closing Line": c.FMT_DEC, "Closing Price": c.FMT_PRICE, "CLV Line": c.FMT_SIGNED_LINE,
+    "CLV Price %": c.FMT_SIGNED, "Actual": c.FMT_INT, "Minutes Played": c.FMT_INT,
+    "Units Result": c.FMT_SIGNED,
+}
 
 LINE_LOG_HEADER = ["Snapshot", "Pass", "Event ID", "Game", "Tip (ET)", "Tip UTC",
                    "Player", "Bet Type", "Side", "Line", "Best Price", "Best Book", "Books"]

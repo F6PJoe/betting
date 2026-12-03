@@ -61,10 +61,14 @@ TRACKER_HEADER = [
     "Closing Total", "Close Snapshot (ET)", "Close Fresh", "CLV (pts)",
     "Actual Total", "Result", "Units", "Graded", "Log Sig",
 ]
-TRACKER_NUMBERS = ["Opening Total", "Opening Books", "Model Total", "Level Offset", "Opening Gap",
-                   "Current Total",
-                   "Shadow Line", "Shadow Price", "Shadow Gap", "Mins After Open", "Closing Total",
-                   "CLV (pts)", "Actual Total", "Units"]
+# column -> display pattern (see nba_common.FMT_*). Display only: reads are unformatted.
+TRACKER_NUMBERS = {
+    "Opening Total": c.FMT_DEC, "Opening Books": c.FMT_INT, "Model Total": c.FMT_TWO,
+    "Level Offset": c.FMT_SIGNED, "Opening Gap": c.FMT_SIGNED, "Current Total": c.FMT_DEC,
+    "Shadow Line": c.FMT_DEC, "Shadow Price": c.FMT_PRICE, "Shadow Gap": c.FMT_SIGNED,
+    "Mins After Open": c.FMT_INT, "Closing Total": c.FMT_DEC,
+    "CLV (pts)": c.FMT_SIGNED_LINE, "Actual Total": c.FMT_INT, "Units": c.FMT_SIGNED,
+}
 
 PERF_HEADER = ["Scope", "Group", "Bets", "Wins", "Losses", "Pushes", "Win %", "Units",
                "ROI %", "Avg CLV (pts)"]

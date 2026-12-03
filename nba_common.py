@@ -327,22 +327,42 @@ def read_rows(ws) -> tuple[list[str], list[list]]:
     return header, [list(r) + [""] * (len(header) - len(r)) for r in values[1:]]
 
 
-def pin_formats(ws, header: list[str], number_cols: list[str] = (),
-                percent_cols: list[str] = (), number_pattern: str = "0.####",
+# Display patterns for pinned number columns (2026-12-03). The old blanket
+# "0.####" showed whole numbers with a dangling point ("3." stars, "27."
+# minutes, "-1." units): Google Sheets keeps the decimal point even when no
+# decimals follow it. Never use a pattern that ends in ".#". Each column now
+# gets a pattern that fits what it holds, sized from the real values.
+# DISPLAY ONLY: every read is UNFORMATTED (read_rows), so a pattern can never
+# change a number the code sees.
+FMT_INT = "0"                         # counts, stars, box-score stats, minutes played
+FMT_ONE = "0.0"                       # Joe's projections and minutes (1 decimal at source)
+FMT_DEC = "0.0#"                      # lines, totals (x.5, or medians like 207.75), units staked
+FMT_TWO = "0.00"                      # market means, projections, edges, EV %, model totals
+FMT_PROB = "0.0000"                   # probabilities
+FMT_PRICE = "+0;-0;0"                 # American odds: +105 / -111
+FMT_SIGNED_LINE = "+0.0#;-0.0#;0.0"   # CLV in points: + means we beat the close
+FMT_SIGNED = "+0.00;-0.00;0.00"       # units won/lost, CLV price, model-minus-market gaps
+
+
+def pin_formats(ws, header: list[str], number_cols=(),
+                percent_cols=(), number_pattern: str = FMT_DEC,
                 percent_pattern: str = "0.0%") -> None:
     """Pin whole columns' number formats on every write: appended rows inherit
-    neighbours' formats, and a drifted column parses wrong later."""
+    neighbours' formats, and a drifted column parses wrong later.
+    number_cols / percent_cols: a list (every column gets the default pattern)
+    or a dict {column: pattern}."""
     reqs = []
-    for cols, fmt in ((number_cols, {"type": "NUMBER", "pattern": number_pattern}),
-                      (percent_cols, {"type": "PERCENT", "pattern": percent_pattern})):
+    for cols, kind, default in ((number_cols, "NUMBER", number_pattern),
+                                (percent_cols, "PERCENT", percent_pattern)):
         for name in cols:
             if name not in header:
                 continue
+            pattern = cols[name] if isinstance(cols, dict) else default
             i = header.index(name)
             reqs.append({"repeatCell": {
                 "range": {"sheetId": ws.id, "startColumnIndex": i, "endColumnIndex": i + 1,
                           "startRowIndex": 1},
-                "cell": {"userEnteredFormat": {"numberFormat": fmt}},
+                "cell": {"userEnteredFormat": {"numberFormat": {"type": kind, "pattern": pattern}}},
                 "fields": "userEnteredFormat.numberFormat"}})
     if reqs:
         try:
