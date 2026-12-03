@@ -4,12 +4,13 @@ nba_loop.py — one long NBA run that does everything at the right moments.
     python nba_loop.py --max-minutes 320
 
 WHAT IT DOES
-  LOOK    ~4 hours before each OFFICIAL tip — prices recorded, no bets.
-  ENTRY   ~90 min before each official tip — after that game's injury report,
-          while Joe's sheet refreshes every 15 minutes. Creates the props bets.
-  LOOK    ~30 min before each official tip — prices recorded, no bets.
-  CLOSE   ~5 min before each official tip — the closing line for CLV, and
+  LOOK    3 h 55 min before each OFFICIAL tip — prices recorded, no bets.
+  ENTRY   85 min before each official tip — after that game's injury report,
+          5+ minutes after Joe's latest 15-minute update. Creates the bets.
+  LOOK    25 min before each official tip — prices recorded, no bets.
+  CLOSE   ~8 min before each official tip — the closing line for CLV, and
           Joe's latest minutes (the "lineup changed after entry" flag).
+  (Times sit clear of Joe's :12/:27/:42/:57 updates — see PASS_WINDOWS.)
   (The two LOOK passes, 2 Dec, show when in the day the edge is biggest.)
   TOTALS  every 15 min from 9 AM to 1 AM Eastern: one 1-credit check of every
           game's total (the opening-totals shadow test, nba_totals.py).
@@ -56,11 +57,19 @@ def log(msg: str) -> None:
 # (first moment it may run, last moment it may still run), in minutes before tip.
 # A pass whose window has passed is skipped, never run late — a "4-hour" price
 # taken at T-2h would quietly mislabel the timing study.
+#
+# CLEAR OF JOE'S UPDATES (2 Dec). Joe's projections update at :12, :27, :42 and
+# :57, and each run lands a minute or three later (his "Updated" stamps read
+# :43, :30 ...). Tips are almost all on :00 or :30, so passes at T-240/T-90/
+# T-30 fired at exactly :00/:30 — the moment his :57/:27 runs finish — and
+# could read his sheet half-written or a step stale. Opening five minutes later
+# (:05/:35) reads every pass 5-8 minutes after his latest run has landed. The
+# close stays at T-8 (:52/:22), 7+ minutes after his :42/:12 run.
 PASS_WINDOWS = {
-    "look-4h": (240, 100),    # recorded only
-    "entry":   (90, 10),      # creates the bets
-    "look-30": (30, 12),      # recorded only
-    "close":   (8, 0),        # the closing line (aims at T-5)
+    "look-4h": (235, 100),    # recorded only
+    "entry":   (85, 10),      # creates the bets
+    "look-30": (25, 12),      # recorded only
+    "close":   (8, 0),        # the closing line
 }
 # When several are due at once, the most time-critical goes first.
 PASS_ORDER = ("close", "look-30", "entry", "look-4h")

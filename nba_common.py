@@ -352,13 +352,49 @@ def pin_formats(ws, header: list[str], number_cols: list[str] = (),
 
 
 # ── Joe's projections ─────────────────────────────────────────────────────────
-def read_joe(gc) -> dict:
+def read_joe(gc, attempts: int = 3) -> dict:
     """
     Joe's model-only and blended tabs, keyed by (norm_name, team code), plus his
     'Updated' stamp. Both tabs come from the SAME run, which is what lets
     2 x blended - model reproduce the market for free (measured 2026-12-01:
     within 0.09-0.27 of the books' market mean).
+
+    NEVER PRICE OFF A HALF-WRITTEN SHEET (2 Dec). Joe's projections update every
+    15 minutes (:12, :27, :42, :57) and a run takes a minute or three to land.
+    A read that overlaps one can see a tab partly rewritten, or one tab from the
+    new run and the other from the old — players missing, so bets silently
+    skipped. So: read his Updated stamp before and after; if it moved, or the
+    two tabs disagree badly on how many players they hold, wait and read again.
     """
+    import time
+    out = None
+    for i in range(attempts):
+        before = _joe_stamp(gc)
+        out = _read_joe_once(gc)
+        after = _joe_stamp(gc)
+        m, b = len(out["model"]), len(out["blend"])
+        sane = m >= 10 and b >= 10 and abs(m - b) <= 0.2 * max(m, b)
+        if before == after and sane:
+            return out
+        why = "his update landed mid-read" if before != after else f"tabs disagree ({m} vs {b} players)"
+        print(f"  [joe] {why} — re-reading in {20 if before != after else 60}s (attempt {i + 1}/{attempts})")
+        time.sleep(20 if before != after else 60)
+    print("  [warn] Joe's sheet still looked inconsistent after retries — using the last read")
+    return out
+
+
+def _joe_stamp(gc) -> str:
+    try:
+        sh = spreadsheet(gc, JOE_SHEET_ID)
+        k = (JOE_SHEET_ID, JOE_UPDATED_TAB, ())
+        if k not in _TABS:
+            _TABS[k] = sh.worksheet(JOE_UPDATED_TAB)
+        return str(_TABS[k].acell("A2").value)
+    except Exception:                                    # noqa: BLE001
+        return ""
+
+
+def _read_joe_once(gc) -> dict:
     sh = spreadsheet(gc, JOE_SHEET_ID)
     out = {"updated": "", "model": {}, "blend": {}, "unknown_teams": set()}
 
