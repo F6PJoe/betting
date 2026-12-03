@@ -33,6 +33,7 @@ after another finds the finished passes already recorded.
 """
 
 import argparse
+import os
 import sys
 import time
 from datetime import timedelta
@@ -95,6 +96,51 @@ def next_window_start(now):
     return start.astimezone(now.tzinfo)
 
 
+# ── Idle days (2026-12-02, for running through the playoffs) ─────────────────
+# Joe: "if there are no games on the schedule, the script doesn't run." The
+# playoffs have stretches of days off and the season ends in June; the
+# regular season has a few too (All-Star break, holidays). On such a day the
+# job grades anything outstanding, stamps the heartbeat, leaves this flag for
+# nba_chain.py (which then starts NO next run) and exits within a minute. The
+# next scheduled start (cron-job.org) checks again, so games coming back is
+# picked up automatically.
+IDLE_FLAG = os.path.join(c.HERE, ".nba_idle")
+
+
+def games_soon(now):
+    """(schedule_ok, games) — official ESPN schedule for today and tomorrow.
+    Fails SAFE: if the schedule cannot be read, the caller must NOT go idle —
+    a network blip must never switch the pipeline off for a game day."""
+    today = now.astimezone(c.ET).date()
+    games = []
+    try:
+        for d in (today, today + timedelta(days=1)):
+            games += s._espn_day(d)
+    except Exception as e:                               # noqa: BLE001
+        log(f"!! schedule unreadable ({type(e).__name__}: {e}) — staying up to be safe")
+        return False, []
+    return True, games
+
+
+def ungraded_due(gc, now) -> int:
+    """Bets and totals games that have tipped but are not graded yet."""
+    n = 0
+    for tab, header in ((t.BET_HISTORY_TAB, t.BET_HISTORY_HEADER), (tt.TRACKER_TAB, tt.TRACKER_HEADER)):
+        h, rows = c.read_rows(c.open_tab(gc, tab, header))
+        ix = {k: i for i, k in enumerate(h)}
+        n += sum(1 for r in rows if not str(r[ix["Graded"]]).strip()
+                 and (c.parse_utc(r[ix["Tip UTC"]]) or now + timedelta(days=1)) <= now)
+    return n
+
+
+def is_idle(schedule_ok: bool, games: list, now, ungraded: int) -> bool:
+    """Idle = the schedule was read, no game from 4 hours ago (one could still
+    be in progress) through the end of tomorrow, and nothing left to grade."""
+    if not schedule_ok or ungraded:
+        return False
+    return not any(g["tip_utc"] >= now - timedelta(hours=4) for g in games)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--max-minutes", type=int, default=320)
@@ -133,11 +179,34 @@ def main() -> int:
         except Exception as e:                           # noqa: BLE001
             log(f"!! audit failed ({type(e).__name__}: {e})")
 
+    def idle_now() -> bool:
+        """True (and leaves the flag) when there is nothing to do — see IDLE_FLAG."""
+        now = c.now_utc()
+        try:
+            ok, soon = games_soon(now)
+            # Count what is still ungraded whenever no game is upcoming or in
+            # progress — including when today's games have all finished.
+            quiet = ok and not any(g["tip_utc"] >= now - timedelta(hours=4) for g in soon)
+            idle = is_idle(ok, soon, now, ungraded_due(gc, now) if quiet else 0)
+        except Exception as e:                           # noqa: BLE001
+            log(f"!! idle check failed ({type(e).__name__}: {e}) — staying up to be safe")
+            return False
+        if idle:
+            with open(IDLE_FLAG, "w", encoding="utf-8") as f:
+                f.write(c.fmt_et(now))
+            log("no NBA game today or tomorrow and nothing left to grade — exiting; "
+                "no next run is started, the next scheduled start checks again")
+        return idle
+
+    if os.path.exists(IDLE_FLAG):
+        os.remove(IDLE_FLAG)
     try:
         t.sort_runs(gc)          # newest first, including rows an older run appended
     except Exception as e:                               # noqa: BLE001
         log(f"!! could not sort the Runs tab ({type(e).__name__}: {e})")
     grade_round(force=True)
+    if idle_now():
+        return 0
     audit_round()
     next_grade = c.now_utc() + timedelta(minutes=args.grade_every)
     next_audit = c.now_utc() + timedelta(minutes=args.audit_every)
@@ -213,6 +282,8 @@ def main() -> int:
         if now >= next_grade:
             grade_round()
             next_grade = now + timedelta(minutes=args.grade_every)
+            if idle_now():                    # e.g. last game graded, day off tomorrow
+                return 0
         if now >= next_audit:
             audit_round()
             next_audit = now + timedelta(minutes=args.audit_every)

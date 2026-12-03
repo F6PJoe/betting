@@ -177,8 +177,12 @@ def recent_level(games: pd.DataFrame, as_of: date) -> tuple[float, int]:
     """Median (model - DraftKings opening total) over games in the previous
     LEVEL_DAYS, each predicted as of its own day. (offset, games used)."""
     from nba_totals_backtest import ODDS_URL, parse_odds
+    # Regular season AND playoffs (type 3): run through the playoffs (owner,
+    # 2 Dec). Regular-season-only would leave no games in the window after
+    # mid-April, and the model would run un-levelled exactly when playoff
+    # scoring drops.
     window = games[(games.date < as_of) & (games.date >= as_of - timedelta(days=LEVEL_DAYS))
-                   & (games.season_type == 2)]
+                   & (games.season_type.isin([2, 3]))]
     if len(window) < LEVEL_MIN_GAMES:
         return 0.0, len(window)
     cache_path = os.path.join(CACHE, "espn_dk_odds.jsonl")

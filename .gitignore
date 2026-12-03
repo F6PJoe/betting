@@ -32,3 +32,4 @@ MainRules*.md
 
 # NBA research downloads (box scores, ESPN odds) — data, never committed
 .nba_cache/
+.nba_idle

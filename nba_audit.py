@@ -217,7 +217,7 @@ def run_audit(gc, api_key: str) -> list[list]:
     tchecks = [last_t] if last_t else []
     try:
         import nba_totals as tt
-        if tt.in_window(local):
+        if tt.in_window(local) and games:          # no games today/tomorrow = idle by design
             last = None
             if tchecks:
                 try:

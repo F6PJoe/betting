@@ -51,6 +51,14 @@ def main() -> int:
         hdrs["Authorization"] = f"Bearer {token}"
     api = f"https://api.github.com/repos/{repo}/actions/workflows/{WORKFLOW}"
 
+    # Idle day (no NBA game today or tomorrow, nothing to grade): the loop left
+    # this flag. Start nothing — the next scheduled start checks again, so a
+    # day off or the offseason costs one short run per scheduled start.
+    if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".nba_idle")):
+        print("chain: no NBA games today or tomorrow and nothing to grade — not starting "
+              "another run; the next scheduled start checks again")
+        return 0
+
     runs = requests.get(f"{api}/runs", params={"per_page": 20}, headers=hdrs, timeout=30)
     runs.raise_for_status()
     waiting = [r for r in runs.json().get("workflow_runs", [])
