@@ -3,7 +3,9 @@ name: NBA Props (trial)
 # NBA player props — Points, Rebounds, Assists, Threes — priced off Joe's
 # MODEL-ONLY projections, in a 3-week UNPUBLISHED trial (approved 2026-12-01),
 # plus the opening-totals shadow tracker. Everything is written to the
-# "F6P NBA Betting Model" sheet; nothing is published anywhere.
+# "F6P NBA Betting Model" sheet; nothing is published anywhere. From 5 Dec the
+# sheet runs PUBLIC-STYLE (owner, 4 Dec): bets posted from 11:20 AM and
+# refreshed through the day, each with its current status on the Board.
 #
 # ONE RUN IS ALWAYS ALIVE (2026-12-02)
 # ------------------------------------
@@ -27,12 +29,14 @@ name: NBA Props (trial)
 # Cron Schedule" page: https://claude.ai/artifact/9tVWy2g79UUd98xAKZpYhp
 #
 # COST: props are 4 credits per game per pass (4 markets; 10 books bill as one
-# region), 4 passes a game since 2 Dec: ~3,200-3,800 a month, plus an 11:20 AM
-# look for evening games from 5 to 22 Dec (~500 in all). The totals tracker is 1 credit every
-# 15 minutes from 9 AM to 1 AM Eastern: ~2,000 a month. Grading and the audit
-# are free. nba_props.py refuses to spend past 6,500 NBA credits in a month or
-# when the shared plan is below 2,000 remaining. Actions minutes are free on a
-# public repo.
+# region). Public-style running (5 Dec on) is ~6 passes a game, ~24 credits:
+# December on the real schedule ~6,000 NBA credits in all. The totals tracker
+# is 1 credit every 15 minutes from 9 AM to 1 AM Eastern: ~2,000 a month.
+# Grading and the audit are free. nba_props.py never spends past 7,500 NBA
+# credits in a month, drops optional refreshes first when the month's
+# essentials (every game's first post, entry and close) would not fit (credit
+# pacing), and stops when the shared plan is below 2,000 remaining. Actions
+# minutes are free on a public repo.
 
 # THREE WAYS A RUN STARTS, none of which needs the owner:
 #   dispatch  — cron-job.org, 17 times a day (the schedule above), and
@@ -90,7 +94,7 @@ jobs:
       - name: Create .env file
         run: echo "ODDS_API_KEY=${{ secrets.ODDS_API_KEY }}" >> .env
 
-      - name: NBA loop (grading, totals checks, entry and close passes)
+      - name: NBA loop (grading, totals checks, props passes)
         id: loop
         continue-on-error: true
         timeout-minutes: 330

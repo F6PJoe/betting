@@ -3,23 +3,27 @@ nba_loop.py — one long NBA run that does everything at the right moments.
 
     python nba_loop.py --max-minutes 320
 
-WHAT IT DOES
-  LOOK    11:20 AM Eastern, for games tipping 4:25 PM or later — prices
-          recorded, no bets. Shows whether bets could be posted in the morning
-          (owner, 4 Dec; 5-22 Dec only — see nba_tracking.look_am_window).
-  LOOK    3 h 55 min before each OFFICIAL tip — prices recorded, no bets.
+WHAT IT DOES (props: nba_tracking.pass_windows; public-style from 5 Dec)
+  UPDATE  11:20 AM, 1:20 PM, 3:20 PM, 5:20 PM Eastern — each game gets the
+          ones that end before its 4-hour pass (11:20 for tips from 4:25 PM,
+          1:20 from 6:25 PM, ...). Posts bets and refreshes posted ones.
+  LOOK-4H 3 h 55 min before each OFFICIAL tip.
   ENTRY   85 min before each official tip — after that game's injury report,
-          5+ minutes after Joe's latest 15-minute update. Creates the bets.
-  LOOK    25 min before each official tip — prices recorded, no bets.
+          5+ minutes after Joe's latest 15-minute update.
+  LOOK-30 25 min before each official tip.
   CLOSE   7 min before each official tip — the closing line for CLV, and
           Joe's latest minutes (the "lineup changed after entry" flag).
-  (Times sit clear of Joe's update runs — see PASS_WINDOWS.)
-  (The two LOOK passes, 2 Dec, show when in the day the edge is biggest.)
+  From 5 Dec every pass but the close can post a bet (once per player-stat
+  per game) and every pass refreshes each posted bet's status on the Board —
+  run as it would be for subscribers (owner, 4 Dec). Before that only the
+  entry posted; the look passes recorded prices for the timing study.
+  (Times sit clear of Joe's update runs — see the note at PASS_WINDOWS.)
   TOTALS  every 15 min from 9 AM to 1 AM Eastern: one 1-credit check of every
           game's total (the opening-totals shadow test, nba_totals.py).
   GRADE   every 30 minutes, around the clock: closing lines, final scores,
-          Performance tabs — so last night is graded by ~2 AM and ready first
-          thing in the morning (owner, 2026-12-02). Free (ESPN).
+          Performance tabs, and the Board (results, and the new day's card at
+          6 AM) — so last night is graded by ~2 AM and ready first thing in
+          the morning (owner, 2026-12-02). Free (ESPN).
   AUDIT   every hour: Pipeline Health stays current, not only at run end.
 
 WHY IT NEVER EXITS EARLY ANY MORE (2026-12-02)
@@ -56,10 +60,10 @@ def log(msg: str) -> None:
     print(f"[{c.now_utc().astimezone(c.ET):%H:%M:%S} ET] {msg}", flush=True)
 
 
-# Each props pass runs inside a window measured back from the OFFICIAL tip:
-# (first moment it may run, last moment it may still run), in minutes before tip.
-# A pass whose window has passed is skipped, never run late — a "4-hour" price
-# taken at T-2h would quietly mislabel the timing study.
+# Each props pass runs inside a window measured back from the OFFICIAL tip
+# (nba_tracking.PASS_WINDOWS), plus the clock-time updates from 5 Dec
+# (nba_tracking.UPDATE_SLOTS). A pass whose window has passed is skipped, never
+# run late.
 #
 # CLEAR OF JOE'S UPDATES (2 Dec). Joe's projections can update at :12, :27,
 # :42 and :57, and his script decides which of those actually run, counted
@@ -75,16 +79,13 @@ def log(msg: str) -> None:
 # landed and before his T-20 run; the close at 6:53 PM sits after his T-10 run
 # has landed and before his T-6 run. read_joe() re-reads if a run still lands
 # mid-read.
-PASS_WINDOWS = {
-    "look-4h": (t.LOOK_4H_LEAD_MIN, 100),    # recorded only (235 min)
-    "entry":   (85, 10),      # creates the bets
-    "look-30": (25, 12),      # recorded only
-    "close":   (7, 0),        # the closing line
-}
-# Plus the MORNING look (look-am): a fixed clock time, not a time before tip,
-# so it has its own window — nba_tracking.look_am_window.
+# The 11:20 AM / 1:20 PM / 3:20 PM / 5:20 PM updates sit clear of his hourly
+# :12 run (it lands :13-:14) and end before the game's 4-hour pass opens.
+PASS_WINDOWS = t.PASS_WINDOWS
 # When several are due at once, the most time-critical goes first.
-PASS_ORDER = ("close", "look-30", "entry", "look-4h", "look-am")
+PASS_ORDER = ("close", "look-30", "entry", "look-4h") + tuple(
+    name for name, _, _ in reversed(t.UPDATE_SLOTS))
+assert set(PASS_ORDER) == set(t.PASS_NAMES)
 
 
 def plan(games, done, now):
@@ -94,12 +95,7 @@ def plan(games, done, now):
         tip = gm["tip_utc"]
         if tip <= now:
             continue
-        windows = {name: (tip - timedelta(minutes=start), tip - timedelta(minutes=end))
-                   for name, (start, end) in PASS_WINDOWS.items()}
-        am = t.look_am_window(tip)
-        if am:
-            windows["look-am"] = am
-        for name, (opens, closes) in windows.items():
+        for name, (opens, closes) in t.pass_windows(tip).items():
             if (name, gm["event_id"]) in done:
                 continue
             if opens <= now < closes:
@@ -191,6 +187,12 @@ def main() -> int:
         except Exception as e:                           # noqa: BLE001
             log(f"!! props grading failed ({type(e).__name__}: {e})")
         try:
+            # Results onto the day's card as games are graded, and the new
+            # day's (empty) card from 6 AM — not only when a pass runs.
+            t.rebuild_board(gc)
+        except Exception as e:                           # noqa: BLE001
+            log(f"!! Board rebuild failed ({type(e).__name__}: {e})")
+        try:
             res = tt.capture_and_grade(gc, force=force)
             if force or res["closed"] or res["graded"]:
                 log(f"totals tracker: {res}")
@@ -264,7 +266,7 @@ def main() -> int:
                 log(f"!! totals check failed ({type(e).__name__}: {e})")
             next_totals = now + timedelta(minutes=tt.CHECK_EVERY_MIN)
 
-        # ── Props: entry and close passes ────────────────────────────────────
+        # ── Props passes (updates, look-4h, entry, look-30, close) ───────────
         try:
             games, _ = s.slate(key)                      # free calls only
             done = t.passes_done(gc, {now_et.strftime("%Y-%m-%d"),
@@ -283,12 +285,18 @@ def main() -> int:
             due = [x for x in due_by_pass[pass_name] if (pass_name, x["event_id"]) not in attempted]
             if not due:
                 continue
-            any_due = True
             log(f"{pass_name.upper()} pass: {', '.join(x['game'] for x in due)}")
             try:
-                p.run_pass(gc, key, due, pass_name)
-                attempted |= {(pass_name, x["event_id"]) for x in due}
+                res = p.run_pass(gc, key, due, pass_name)
+                # A pass HELD for a stale Joe sheet spent nothing and is retried
+                # on the next check (<= --max-sleep minutes) while its window
+                # is open — so it is neither "attempted" nor a reason to re-plan
+                # at once (that would re-read his sheet in a tight loop).
+                held = set(res.get("held", ()))
+                attempted |= {(pass_name, x["event_id"]) for x in due if x["event_id"] not in held}
+                any_due = any_due or len(held) < len(due)
             except Exception as e:                       # noqa: BLE001
+                any_due = True
                 log(f"!! {pass_name} pass failed: {type(e).__name__}: {e}")
                 for x in due:
                     k = (pass_name, x["event_id"])

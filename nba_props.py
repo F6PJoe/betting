@@ -1,11 +1,13 @@
 """
 nba_props.py — price NBA player props off Joe's MODEL-ONLY projections.
 
-One ENTRY pass per game (~90 min before the official tip, after that game's
-injury report, while Joe's sheet refreshes every 15 min) and one CLOSE pass
-(~5 min before tip). Each pass is one Odds API call per game: 4 markets x 1
-region = 4 credits. Every player-market is logged to the Projection Log whether
-or not it qualifies; only the entry pass creates bets.
+Several passes per game (nba_tracking.pass_windows): clock-time updates from
+11:20 AM, then ~4 hours, 85 minutes, 25 minutes and 7 minutes (the close)
+before the official tip. Each pass is one Odds API call per game: 4 markets x
+1 region = 4 credits. Every player-market is logged to the Projection Log
+whether or not it qualifies. From 5 Dec the sheet runs as it would for
+subscribers: every pass but the close can post a bet, the first time a
+player-stat qualifies, and every pass refreshes the status of posted bets.
 
 HOW A PROJECTION BECOMES A BET
 ------------------------------
@@ -32,12 +34,13 @@ HOW A PROJECTION BECOMES A BET
 
 import math
 import statistics as st
-from datetime import timedelta
+from datetime import datetime, timedelta
 from statistics import NormalDist
 
 import requests
 
 import nba_common as c
+import nba_schedule as s
 import nba_tracking as t
 
 # ── Spread model ─────────────────────────────────────────────────────────────
@@ -107,7 +110,13 @@ MIN_STARS_TO_TRACK = 3
 #   4,500 -> 6,500 on 2026-12-02 when the two look passes were added (owner:
 #            "utilize these credits as best I can"). December worst case with
 #            NFL at its maximum: ~10,500 + ~5,200 = ~15,700 of 20,000.
-NBA_MONTHLY_CAP = 6500
+#   6,500 -> 7,500 on 2026-12-04 for public-style running (owner: "so long as
+#            we have enough available credits I want to run it like we would
+#            if it were public facing"): ~24 credits a game. December on the
+#            real schedule: ~6,300. NFL's worst month (~10,500) + 7,500 still
+#            leaves the 2,000 shared reserve. A busier month (January: ~7,500)
+#            is handled by credit pacing below — fewer refreshes, never no bets.
+NBA_MONTHLY_CAP = 7500
 SHARED_RESERVE = 2000            # never spend NBA credits below this remaining
 
 _N = NormalDist()
@@ -243,21 +252,20 @@ def market_mean(bet_type: str, books: dict) -> tuple[float, float]:
 def recent_level_pairs(gc, days: int = 7) -> dict:
     """(market, model) pairs per stat from recent ENTRY passes in the Projection
     Log — pooled with this pass so the level is measured on a slate, not one game."""
+    # 2026-12-04: five columns of the last 40,000 rows, not whole rows of the
+    # last 12,000. Public-style running logs ~3,000 rows a game day (six-plus
+    # passes a game), so 12,000 rows would have quietly shrunk this "7 days"
+    # to about 4; 40,000 covers 7 days of a full NBA schedule.
     ws = c.fresh(c.open_tab(gc, t.PROJECTION_LOG_TAB, t.PROJECTION_LOG_HEADER))
-    n = ws.row_count
-    start = max(2, n - 12000)
-    vals = ws.get(f"A{start}:{t.PROJECTION_LOG_LAST_COL}{n}", value_render_option="UNFORMATTED_VALUE")
-    h = t.PROJECTION_LOG_HEADER
-    ix = {k: i for i, k in enumerate(h)}
+    vals = t.projection_columns(ws, ("Date", "Pass", "Bet Type", "Market Mean", "Model Mean"), 40000)
     cutoff = (c.now_utc().astimezone(c.ET) - timedelta(days=days)).strftime("%Y-%m-%d")
     out = {}
     for r in vals:
-        r = list(r) + [""] * (len(h) - len(r))
-        if str(r[ix["Pass"]]) != "entry" or str(r[ix["Date"]]) < cutoff:
+        if str(r["Pass"]) != "entry" or str(r["Date"]) < cutoff:
             continue
-        k, m = c.num(r[ix["Market Mean"]]), c.num(r[ix["Model Mean"]])
+        k, m = c.num(r["Market Mean"]), c.num(r["Model Mean"])
         if k and m and m > 0:
-            out.setdefault(str(r[ix["Bet Type"]]), []).append((k, m))
+            out.setdefault(str(r["Bet Type"]), []).append((k, m))
     return out
 
 
@@ -389,25 +397,103 @@ def nba_credits_this_month(gc) -> int:
                    if str(r[ix["Time (ET)"]])[:7] == month))
 
 
+# ── Credit pacing (2026-12-04) ────────────────────────────────────────────────
+# Public-style running spends ~24 credits a game instead of ~16. December fits
+# the cap with room (~6,300 projected); a month with more games may not. So the
+# cap is never allowed to switch off the pipeline mid-month: OPTIONAL refreshes
+# run only while the month's ESSENTIAL work still fits under the cap — every
+# game left this month keeps its first post, its entry and its close (3 x 4
+# credits), plus the totals tracker's ~64 a day. When money runs short, the
+# sheet gets fewer refreshes, never no bets.
+ESSENTIAL_PER_GAME = 12
+TOTALS_PER_DAY = 64              # 1 credit every 15 min, 9 AM - 1 AM (nba_totals)
+MAX_GAMES_PER_DAY = 15           # all 30 teams playing
+_MONTH_TIPS = {}                 # {Eastern date: [tips left this month] or None}
+
+
+def _days_left_in_month(today) -> int:
+    nxt = (today.replace(day=28) + timedelta(days=4)).replace(day=1)
+    return (nxt - today).days
+
+
+def games_left_this_month(now) -> int:
+    """Games still to tip this month, from the official schedule (read once a
+    day per run — free ESPN calls); 10 a day if the schedule is unreadable."""
+    today = now.astimezone(c.ET).date()
+    if today not in _MONTH_TIPS:
+        _MONTH_TIPS.clear()
+        days = [today + timedelta(days=i) for i in range(_days_left_in_month(today))]
+        try:
+            _MONTH_TIPS[today] = [g["tip_utc"] for g in s.games_for(days)] or None
+        except Exception as e:                           # noqa: BLE001
+            print(f"  [credits] schedule unreadable for pacing ({type(e).__name__}: {e})")
+            _MONTH_TIPS[today] = None
+    tips = _MONTH_TIPS[today]
+    if tips is None:
+        return 10 * _days_left_in_month(today)
+    return sum(1 for tip in tips if tip > now)
+
+
+def pacing_ok(spent: int, cost: int, now) -> tuple[bool, int]:
+    """(may an OPTIONAL pass spend `cost`?, credits kept back for the essentials).
+    A cheap upper bound first, so the schedule is only read near the cap."""
+    days = _days_left_in_month(now.astimezone(c.ET).date())
+    rough = (ESSENTIAL_PER_GAME * MAX_GAMES_PER_DAY + TOTALS_PER_DAY) * days
+    if spent + cost + rough <= NBA_MONTHLY_CAP:
+        return True, rough
+    reserve = ESSENTIAL_PER_GAME * games_left_this_month(now) + TOTALS_PER_DAY * days
+    return spent + cost + reserve <= NBA_MONTHLY_CAP, reserve
+
+
+# Never post off a stale projection sheet. Joe updates hourly from ~9:10 AM on
+# game days and every 15 minutes from 4 hours before the first tip (nba_audit),
+# so a stamp over 2 hours old means at least two of his runs failed (or his
+# day has not started: a 1 PM tip's 4-hour pass is at 9:05 AM) — news since
+# then is in the prices but not in his numbers, which is exactly where false
+# "edges" come from. Such a pass is HELD: no credits spent, no Runs row that
+# would mark it done, and the loop retries it every few minutes while its
+# window is open — so it runs as soon as his sheet is fresh. Public-style
+# games only (PUBLIC_FROM). The close is never held (it is the closing line);
+# on a stale sheet it just does not refresh statuses.
+JOE_MAX_AGE_MIN = 120
+_HELD_LOGGED = set()             # (pass, event) already noted in Runs by this run
+
+
+def joe_age_min(updated, now) -> float | None:
+    """Minutes since Joe's 'Updated' stamp ('2026-12-04 12:13 PM', Eastern);
+    None if it cannot be read (then the pass is not blocked, and says so)."""
+    try:
+        stamp = datetime.strptime(str(updated).strip(), "%Y-%m-%d %I:%M %p").replace(tzinfo=c.ET)
+    except ValueError:
+        return None
+    return (now - stamp).total_seconds() / 60
+
+
+def _skip_rows(events: list[dict], note: str) -> list[list]:
+    return [[c.fmt_et(c.now_utc()), "skipped", ev["event_id"], ev["game"], c.fmt_et(ev["tip_utc"]),
+             0, "", "", 0, 0, 0, 0, "", "", note] for ev in events]
+
+
 def run_pass(gc, api_key: str, events: list[dict], pass_name: str,
              cached: dict | None = None, write: bool = True) -> dict:
     """
     One pass over the given games. `cached` maps event_id -> props JSON for a
-    no-credit dry run; write=False prints instead of logging.
+    no-credit dry run; write=False writes nothing and returns what it would
+    write (rows, candidates, the Bet History table and the Board grid).
 
-      look-am  11:20 AM Eastern       record only — no bets (games tipping 4:25 PM+, 5-22 Dec)
-      look-4h  ~4 hours before tip    record only — no bets
-      entry    ~90 min before tip     the only pass that creates bets
-      look-30  ~30 min before tip     record only — no bets
-      close    ~5 min before tip      the closing line, and Joe's latest minutes
+      update 11:20 AM / 1:20 PM / 3:20 PM / 5:20 PM   clock-time checks (public-style, 5 Dec on)
+      look-4h  ~4 hours before tip
+      entry    ~85 min before tip, after the injury report
+      look-30  ~25 min before tip
+      close    ~7 min before tip — the closing line and Joe's latest minutes
 
-    The two LOOK passes were added 2026-12-02 (owner: use the spare credits for
-    the best model): with prices at four points before tip, the trial can show
-    WHEN our edge is biggest — when subscribers should bet — instead of only
-    measuring the one time we picked. ~8 credits a game, ~1,600 a month.
+    Games from PUBLIC_FROM (5 Dec): every pass but the close POSTS a bet the
+    first time a player-stat qualifies, and every pass refreshes the status of
+    the bets already posted (nba_tracking). Before that, only the entry posted
+    and the look passes recorded prices (2-4 Dec: the timing study).
     """
     assert pass_name in t.PASS_NAMES
-    summary = {"events": 0, "credits": 0, "priced": 0, "qualified": 0, "added": 0}
+    summary = {"events": 0, "credits": 0, "priced": 0, "qualified": 0, "added": 0, "refreshed": 0}
     if not events:
         return summary
     if cached is None:
@@ -415,14 +501,43 @@ def run_pass(gc, api_key: str, events: list[dict], pass_name: str,
         if spent + 4 * len(events) > NBA_MONTHLY_CAP:
             print(f"  [credits] NBA month-to-date {spent} + {4 * len(events)} would pass the "
                   f"{NBA_MONTHLY_CAP} cap — skipping this {pass_name} pass")
-            t.append_runs(gc, [[c.fmt_et(c.now_utc()), "skipped", ev["event_id"], ev["game"],
-                                c.fmt_et(ev["tip_utc"]), 0, "", "", 0, 0, 0, 0, "", "",
-                                f"{pass_name} skipped: NBA monthly cap"] for ev in events])
+            if write:
+                t.append_runs(gc, _skip_rows(events, f"{pass_name} skipped: NBA monthly cap"))
             return summary
+        optional = [ev for ev in events if not t.essential(pass_name, ev["tip_utc"])]
+        if optional:
+            ok, reserve = pacing_ok(spent, 4 * len(events), c.now_utc())
+            if not ok:
+                note = (f"{pass_name} skipped: credit pacing — {spent} NBA credits spent this month, "
+                        f"{reserve} kept for every remaining game's first post, entry and close "
+                        f"(cap {NBA_MONTHLY_CAP})")
+                print(f"  [credits] {note}")
+                if write:
+                    t.append_runs(gc, _skip_rows(optional, note))
+                drop = {ev["event_id"] for ev in optional}
+                events = [ev for ev in events if ev["event_id"] not in drop]
+                if not events:
+                    return summary
 
     joe = c.read_joe(gc)
     snap = c.now_utc()
     local = snap.astimezone(c.ET)
+    age = joe_age_min(joe["updated"], snap)
+    joe_stale = age is not None and age > JOE_MAX_AGE_MIN
+    held = [ev for ev in events if joe_stale and pass_name != "close" and t.public_mode(ev["tip_utc"])]
+    if held:
+        note = (f"{pass_name} held: Joe's sheet stale (last update {joe['updated']}, {age:.0f} min) — "
+                f"no credits spent; retried every few minutes while its window is open")
+        print(f"  [joe] {note}")
+        first = [ev for ev in held if (pass_name, ev["event_id"]) not in _HELD_LOGGED]
+        if write and first:
+            t.append_runs(gc, [[c.fmt_et(snap), "held", ev["event_id"], ev["game"], c.fmt_et(ev["tip_utc"]),
+                                0, "", "", 0, 0, 0, 0, "", joe["updated"], note] for ev in first])
+            _HELD_LOGGED.update((pass_name, ev["event_id"]) for ev in first)
+        summary["held"] = sorted(ev["event_id"] for ev in held)
+        events = [ev for ev in events if ev["event_id"] not in set(summary["held"])]
+        if not events:
+            return summary
     per_event, all_items = [], []
     for ev in events:
         if cached is not None:
@@ -439,7 +554,7 @@ def run_pass(gc, api_key: str, events: list[dict], pass_name: str,
         per_event.append((ev, quotes, hdr, items))
         all_items += items
 
-    pairs = recent_level_pairs(gc) if write else {}
+    pairs = recent_level_pairs(gc)        # read-only, so dry runs price the same way
     for it in all_items:
         if not it["reason"] and it.get("model_mean"):
             pairs.setdefault(it["bet_type"], []).append((it["market_mean"], it["model_mean"]))
@@ -447,10 +562,27 @@ def run_pass(gc, api_key: str, events: list[dict], pass_name: str,
     finish_pricing(all_items, factors)
     fstr = " ".join(f"{k[:3]}={v['applied']:.3f}(n{v['n']})" for k, v in factors.items())
 
-    proj_rows, line_rows, candidates = [], [], []
+    # One read of Bet History for the whole pass: which player-stats already
+    # have a bet (never a second line or the other side), then one rewrite.
+    bh = t.load_bet_history(gc, write=write)       # a dry run never writes
+    posted = t.posted_stats(bh[1], bh[2])
+
+    proj_rows, line_rows, candidates, checked, notes = [], [], [], {}, {}
     stamp = c.iso_utc(snap)
     for ev, quotes, hdr, items in per_event:
         tip_et = c.fmt_et(ev["tip_utc"])
+        public = t.public_mode(ev["tip_utc"])
+        # Only a close can get here on a stale sheet (other passes are held):
+        # its closing line still counts, but stale numbers refresh no status.
+        blocked = public and joe_stale
+        posting = t.posts_bets(pass_name, ev["tip_utc"]) and not blocked
+        if blocked:
+            notes[ev["event_id"]] = (f"Joe's sheet stale (last update {joe['updated']}, {age:.0f} min) "
+                                     f"— statuses not refreshed")
+        elif public and age is None and pass_name != "close":
+            notes[ev["event_id"]] = f"Joe's update stamp unreadable ({joe['updated']!r}) — posted anyway"
+        if quotes and not blocked:
+            checked[ev["event_id"]] = {(c.norm_name(it["player"]), it["bet_type"]): it for it in items}
         # Line Log: every distinct line, best price at it, per side.
         for (player, bet_type), books in quotes.items():
             for direction, idx in (("Over", 1), ("Under", 2)):
@@ -465,11 +597,21 @@ def run_pass(gc, api_key: str, events: list[dict], pass_name: str,
         n_q = 0
         for it in items:
             b = it.get("best") or {}
-            qualified = (pass_name == "entry" and not it["reason"]
-                         and b.get("stars", 0) >= MIN_STARS_TO_TRACK)
-            reason = it["reason"] or ("" if qualified else
-                                      ("below threshold" if pass_name == "entry"
-                                       else f"{pass_name} pass (no bets)"))
+            # Qualified = met the bar on this pass. "posted earlier" = it met the
+            # bar but the player-stat already has a bet on this game.
+            qualified = (posting and not it["reason"] and b.get("stars", 0) >= MIN_STARS_TO_TRACK)
+            earlier = qualified and (str(ev["event_id"]), c.norm_name(it["player"]),
+                                     it["bet_type"]) in posted
+            if it["reason"]:
+                reason = it["reason"]
+            elif blocked:
+                reason = f"Joe's sheet stale ({joe['updated']})"
+            elif not posting:
+                reason = f"{pass_name} pass (no bets)"
+            elif not qualified:
+                reason = "below threshold"
+            else:
+                reason = "posted earlier" if earlier else ""
             n_q += qualified
             proj_rows.append([
                 local.strftime("%Y-%m-%d"), local.strftime("%H:%M"), pass_name, ev["event_id"],
@@ -484,7 +626,7 @@ def run_pass(gc, api_key: str, events: list[dict], pass_name: str,
                 None if not b else round(b["model_edge_pp"], 2),
                 None if not b else round(b["ev_pct"], 2),
                 b.get("stars", 0), b.get("units", 0), "TRUE" if qualified else "FALSE", reason])
-            if qualified:
+            if qualified and not earlier:
                 candidates.append({
                     "event_id": ev["event_id"], "espn_id": ev.get("espn_id", ""), "game": ev["game"],
                     "tip_utc": ev["tip_utc"], "player": it["player"], "team": it["team"],
@@ -508,28 +650,38 @@ def run_pass(gc, api_key: str, events: list[dict], pass_name: str,
                       hdr.get("x-requests-remaining", ""), len(items), matched, priced, n_q, fstr,
                       joe["updated"], "" if quotes else "no props returned"]
 
+    close = None
+    if pass_name == "close":
+        close = ({ev["event_id"] for ev, *_ in per_event},
+                 {k[0]: c.num(v.get("Min")) for k, v in joe["model"].items()})
     if not write:
-        summary.update({"proj_rows": proj_rows, "line_rows": line_rows,
-                        "candidates": candidates, "factors": factors})
+        res = t.apply_pass(bh[1], bh[2], pass_name, candidates, checked, MIN_STARS_TO_TRACK, close)
+        summary.update({"proj_rows": proj_rows, "line_rows": line_rows, "candidates": candidates,
+                        "factors": factors, "result": res, "table": (bh[1], bh[2]),
+                        "board": t.board_grid(bh[1], bh[2])[0], "notes": notes})
         return summary
 
     t.append_line_log(gc, line_rows)
     t.append_projection_log(gc, proj_rows)
-    if pass_name == "entry":
-        res = t.upsert_bet_history(gc, candidates)
-        summary["added"] = res["added"]
-        t.rebuild_board(gc)
-    elif pass_name == "close":
-        mins = {k[0]: c.num(v.get("Min")) for k, v in joe["model"].items()}
-        for ev, *_ in per_event:
-            t.record_close_minutes(gc, ev["event_id"], mins)
-    # look passes: the Line Log and Projection Log rows above are the whole point
+    res = t.record_pass(gc, pass_name, candidates, checked, MIN_STARS_TO_TRACK, close=close, bh=bh)
+    summary["added"], summary["refreshed"] = res["added"], res["refreshed"]
+    t.rebuild_board(gc, res["table"])
     # Runs rows LAST: they are the idempotency marker, so they must only exist
     # once everything above has been written.
-    t.append_runs(gc, [ev.pop("_run") for ev, *_ in per_event if "_run" in ev])
+    runs = []
+    for ev, *_ in per_event:
+        if "_run" not in ev:
+            continue
+        row = ev.pop("_run")
+        extra = [x for x in (notes.get(ev["event_id"]),
+                             f"posted {res['added_by_event'][ev['event_id']]} new bet(s)"
+                             if res["added_by_event"].get(ev["event_id"]) else "") if x]
+        row[-1] = "; ".join([x for x in [row[-1]] if x] + extra)
+        runs.append(row)
+    t.append_runs(gc, runs)
     if joe["unknown_teams"]:
         print(f"  [warn] Joe's sheet has unknown team codes: {sorted(joe['unknown_teams'])}")
     print(f"  {pass_name}: {summary['events']} game(s), {summary['credits']} credits, "
           f"{summary['priced']} priced, {summary['qualified']} qualified, "
-          f"{summary['added']} new bet(s) | level {fstr}")
+          f"{summary['added']} new bet(s), {summary['refreshed']} status(es) refreshed | level {fstr}")
     return summary

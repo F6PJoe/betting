@@ -115,7 +115,7 @@ def run_audit(gc, api_key: str) -> list[list]:
             continue
         away_name, home_name = str(r[rix["Game"]]).split(" @ ", 1)
         done.add((pname, c.team_code(home_name), c.team_code(away_name), str(r[rix["Tip (ET)"]])[:10]))
-    tipped, am_expected = {}, set()
+    tipped, slot_expected = {}, []
     try:
         trial_start = datetime(2026, 12, 1, 18, 30, tzinfo=c.ET)        # first live pass
         for gm in s.games_for([local.date() - timedelta(days=1), local.date()]):
@@ -123,8 +123,9 @@ def run_audit(gc, api_key: str) -> list[list]:
             if max(now - timedelta(hours=36), trial_start) <= tip <= now:
                 d = c.fmt_et(tip)[:10]
                 tipped[(gm["home"], gm["away"], d)] = f"{gm['away']} @ {gm['home']} ({c.fmt_et(tip)})"
-                if t.look_am_window(tip):                 # evening games, 5-22 Dec
-                    am_expected.add((gm["home"], gm["away"], d))
+                for name in t.pass_windows(tip):         # clock-time updates, 5 Dec on
+                    if name.startswith("update "):
+                        slot_expected.append((name, (gm["home"], gm["away"], d)))
     except Exception as e:                               # noqa: BLE001
         add("Official schedule readable", False, "error", "", f"{type(e).__name__}: {e}")
     no_entry = [g for k, g in tipped.items() if ("entry", *k) not in done]
@@ -143,10 +144,33 @@ def run_audit(gc, api_key: str) -> list[list]:
                 .replace(tzinfo=c.ET) >= looks_live]
         add(f"Every tipped game had its {look} price check (36h)", not gaps, len(gaps), "0",
             "; ".join(gaps[:6]), warn_only=True)
-    # The 11:20 AM morning look (4 Dec): only evening games get one.
-    gaps = [tipped[k] for k in sorted(am_expected) if ("look-am", *k) not in done]
-    add("Every evening game had its 11:20 AM price check (36h)", not gaps, len(gaps), "0",
+    # Public-style running (4 Dec): the clock-time updates that post bets and
+    # keep the sheet fresh. A missed one means a stale sheet, not a lost bet
+    # (the next pass posts it), so it warns. Credit pacing skips show here too.
+    gaps = [f"{name[7:]} {tipped[k]}" for name, k in slot_expected if (name, *k) not in done]
+    add("Every game had its clock-time updates (36h)", not gaps, len(gaps), "0",
         "; ".join(gaps[:6]), warn_only=True)
+    day_ago = local - timedelta(hours=24)
+
+    def _recent(r):
+        try:
+            return datetime.strptime(str(r[rix["Time (ET)"]]), "%Y-%m-%d %I:%M %p").replace(
+                tzinfo=c.ET) >= day_ago
+        except ValueError:
+            return False
+    # A pass held for a stale Joe sheet retries until his sheet is fresh; an
+    # early weekend game's 4-hour pass (before his ~9:10 AM start) is expected.
+    stale = [r for r in runs if _recent(r) and (str(r[rix["Pass"]]) == "held"
+                                                 or "Joe's sheet stale" in str(r[rix["Note"]]))]
+    add("Passes held for a stale Joe sheet (24h)", not stale, len(stale), "0",
+        "his sheet was over 2 hours old (the pass retried until it was fresh) — "
+        + "; ".join(f"{str(r[rix['Note']]).split(' held')[0]} {r[rix['Game']]}" for r in stale[:4])
+        if stale else "", warn_only=True)
+    paced = [r for r in runs if _recent(r) and str(r[rix["Pass"]]) == "skipped"
+             and "pacing" in str(r[rix["Note"]])]
+    add("Updates skipped to save credits (24h)", not paced, len(paced), "0",
+        str(paced[0][rix["Note"]]) if paced else "credit pacing never had to drop a refresh",
+        warn_only=True)
 
     # Google Sheets caps a spreadsheet at 10 million cells. The logs grow every
     # pass (4 props passes a game since 2 Dec), so warn well before the wall.
@@ -186,6 +210,23 @@ def run_audit(gc, api_key: str) -> list[list]:
                   and (c.parse_utc(r[bix["Tip UTC"]]) or now) <= now - timedelta(hours=1)]
     add("Closing line captured (tipped > 1h ago)", not late_close, len(late_close), "0",
         "no snapshot before tip -> no CLV for these", warn_only=True)
+    # Public-style running: a posted bet's status is refreshed on every pass,
+    # so its last check should be the close (~7 min before tip). Older than
+    # 30 minutes before tip = the refresh is not reaching it.
+    if "Last Check (ET)" in bix:
+        unchecked = []
+        for r in bh:
+            tip = c.parse_utc(r[bix["Tip UTC"]])
+            if tip is None or not t.public_mode(tip) or not now - timedelta(hours=36) <= tip <= now:
+                continue
+            try:
+                last = datetime.strptime(str(r[bix["Last Check (ET)"]]), "%Y-%m-%d %I:%M %p").replace(tzinfo=c.ET)
+            except ValueError:
+                last = None
+            if last is None or last < tip - timedelta(minutes=30):
+                unchecked.append(f"{r[bix['Bet On']]} ({r[bix['Last Check (ET)']] or 'never'})")
+        add("Posted bets re-checked at the close (36h)", not unchecked, len(unchecked), "0",
+            "; ".join(unchecked[:4]), warn_only=True)
     ungraded = [r for r in bh if not str(r[bix["Graded"]]).strip()
                 and (c.parse_utc(r[bix["Tip UTC"]]) or now) <= now - timedelta(hours=30)]
     add("Graded within 30h of tip", not ungraded, len(ungraded), "0")

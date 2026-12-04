@@ -283,6 +283,17 @@ def build_performance_grid(rows: list[list], ix: dict, scope: str, note: str,
     for s in STAR_LEVELS:
         grid.append(_row(scope, "all stats", s, _stats([r for r in rows if stars(r) == s], ix)))
 
+    # Public-style running (5 Dec on): which check first posted each bet. A
+    # later row holds bets that only qualified later in the day, so the rows
+    # are not a clean "morning vs evening" test — the Projection Log is.
+    if "Entry Pass" in ix and any(str(r[ix["Entry Pass"]]).strip() for r in rows):
+        grid.append(["", "BY WHEN FIRST POSTED — the same bets, cut by the check that first "
+                         "posted them (later rows: bets that only qualified later)"] + pad)
+        for name, label in POSTED_AT:
+            mine = [r for r in rows if str(r[ix["Entry Pass"]]) == name]
+            if mine:
+                grid.append(_row(scope, label, "all", _stats(mine, ix)))
+
     if weekly:
         days = {}
         for r in rows:
@@ -304,30 +315,43 @@ def build_performance_grid(rows: list[list], ix: dict, scope: str, note: str,
     return grid, total_at
 
 
+POSTED_AT = [(name, f"first posted at the {name[7:]} update") for name, _, _ in t.UPDATE_SLOTS] + [
+    ("look-4h", "first posted ~4 hours before tip"),
+    ("entry", "first posted 85 min before tip"),
+    ("look-30", "first posted 25 min before tip")]
+
+# Earlier cohorts: graded, shown in their own labelled blocks BELOW the record,
+# never counted in it. (cohort, scope label, heading) — newest first.
 RETIRED_COHORT = "nba-props-v0"
-
-
 FIRST_NIGHT = "1 Dec old rule"
+EARLIER_COHORTS = [
+    (t.PRE_PUBLIC_COHORT, "2-4 Dec, 85 min",
+     "2-4 DEC — bets posted only 85 minutes before tip, before the sheet started running "
+     "public-style on 5 Dec (posting from 11:20 AM, refreshed all day). Same model, a "
+     "different moment of posting, so a separate record. Graded and shown here, but NOT "
+     "counted in any total above."),
+    # The first-night bets (1 Dec, 6:32 PM pass) came from an EV >= 4% rule that
+    # bet ~13 props a game and was tightened before any game tipped. The owner
+    # went looking for them (2 Dec), so they stay visible. Labelled in plain
+    # words: "Retired v0" read as if something had broken.
+    (RETIRED_COHORT, FIRST_NIGHT,
+     "FIRST NIGHT, 1 Dec — bets from the first, looser version of the rule (about 13 a "
+     "game; tightened before tip-off). Graded and shown here, but NOT counted in any "
+     "total above."),
+]
 
 
-def retired_block(rows: list[list], ix: dict, counted_note: str) -> list[list]:
-    """The first-night bets (1 Dec, 6:32 PM pass) came from an EV >= 4% rule
-    that bet ~13 props a game and was tightened before any game tipped. They
-    are NOT the trial record, but they were graded and the owner went looking
-    for them (2 Dec), so they are shown here, below everything. Labelled in
-    plain words: "Retired v0" read as if something had broken."""
+def cohort_block(rows: list[list], ix: dict, scope: str, heading: str) -> list[list]:
+    """An earlier cohort's own labelled block: total, by stat, by side."""
     if not rows:
         return []
     pad = [""] * (len(PERF_HEADER) - 2)
     side = lambda r: "Over" if str(r[ix["Side"]]).endswith(" Over") else "Under"  # noqa: E731
-    out = [["", "FIRST NIGHT, 1 Dec — bets from the first, looser version of the rule (about 13 a "
-                "game; tightened before tip-off). Graded and shown here, but NOT counted in any "
-                f"total above. {counted_note}"] + pad,
-           _row(FIRST_NIGHT, "all bets", "all", _stats(rows, ix))]
+    out = [["", heading] + pad, _row(scope, "all bets", "all", _stats(rows, ix))]
     for bt in c.PROP_MARKETS.values():
-        out.append(_row(FIRST_NIGHT, bt, "all", _stats([r for r in rows if r[ix["Bet Type"]] == bt], ix)))
+        out.append(_row(scope, bt, "all", _stats([r for r in rows if r[ix["Bet Type"]] == bt], ix)))
     for sd in ("Over", "Under"):
-        out.append(_row(FIRST_NIGHT, f"all stats, {sd}s", "all",
+        out.append(_row(scope, f"all stats, {sd}s", "all",
                         _stats([r for r in rows if side(r) == sd], ix)))
     return out
 
@@ -335,31 +359,39 @@ def retired_block(rows: list[list], ix: dict, counted_note: str) -> list[list]:
 def rebuild_performance(gc) -> None:
     header, rows = c.read_rows(c.open_tab(gc, t.BET_HISTORY_TAB, t.BET_HISTORY_HEADER))
     ix = {h: i for i, h in enumerate(header)}
-    # Current model only: the first-night "nba-props-v0" bets came from a rule
-    # replaced before any game tipped. They stay in Bet History, graded, and get
-    # their own labelled block at the bottom (retired_block).
+    # The record is the current cohort (public-style posting, 5 Dec on).
+    # Earlier cohorts stay in Bet History, graded, each in its own labelled
+    # block at the bottom (EARLIER_COHORTS).
+    def primaries(rs):
+        return [r for r in rs if str(r[ix["Is Primary"]]).upper() == "TRUE"]
+
     graded = [r for r in rows if str(r[ix["Result"]]).strip() and r[ix["Model"]] == c.MODEL_COHORT]
-    primary = [r for r in graded if str(r[ix["Is Primary"]]).upper() == "TRUE"]
-    retired = [r for r in rows if str(r[ix["Result"]]).strip() and r[ix["Model"]] == RETIRED_COHORT]
-    retired_primary = [r for r in retired if str(r[ix["Is Primary"]]).upper() == "TRUE"]
+    primary = primaries(graded)
+    earlier = [(scope, heading, [r for r in rows if str(r[ix["Result"]]).strip()
+                                 and r[ix["Model"]] == cohort])
+               for cohort, scope, heading in EARLIER_COHORTS]
     stamp = c.fmt_et(c.now_utc())
+    start = f"Public-style record since {t.PUBLIC_FROM}"
     # The two tabs count differently, and saying so ON the tab is the point:
     # the owner saw 35 here after being told 51 (2 Dec) — both right, unexplained.
-    for tab, scope, subset, note, weekly, old, old_note in (
+    for tab, scope, subset, note, weekly, one_per_player in (
         (PERF_TAB, "Primary", primary,
-         f"Updated {stamp} ET. COUNTS ONE BET PER PLAYER PER GAME — {len(primary)} counted of "
-         f"{len(graded)} graded (a player's points, rebounds, assists and threes ride on the "
-         f"same minutes, so they are one opinion). Every bet is on 'Performance (All Lines)'.",
-         True, retired_primary,
-         f"{len(retired_primary)} counted here (one per player per game) of {len(retired)}; "
-         f"all {len(retired)} are on 'Performance (All Lines)'."),
+         f"Updated {stamp} ET. {start}. COUNTS ONE BET PER PLAYER PER GAME — {len(primary)} "
+         f"counted of {len(graded)} graded (a player's points, rebounds, assists and threes ride "
+         f"on the same minutes, so they are one opinion). Every bet is on 'Performance (All Lines)'.",
+         True, True),
         (PERF_ALL_TAB, "All Lines", graded,
-         f"Updated {stamp} ET. EVERY BET — {len(graded)} graded, including each one counted on "
-         f"the Performance tab. Use it to see every bet; the Performance tab is the record.",
-         False, retired, f"All {len(retired)} first-night bets."),
+         f"Updated {stamp} ET. {start}. EVERY BET — {len(graded)} graded, including each one "
+         f"counted on the Performance tab. Use it to see every bet; the Performance tab is the record.",
+         False, False),
     ):
         grid, total_at = build_performance_grid(subset, ix, scope, note, weekly)
-        grid += retired_block(old, ix, old_note)
+        for old_scope, heading, old in earlier:
+            shown = primaries(old) if one_per_player else old
+            counted = (f"{len(shown)} counted here (one per player per game) of {len(old)}; all "
+                       f"{len(old)} are on 'Performance (All Lines)'." if one_per_player
+                       else f"All {len(old)} bets.")
+            grid += cohort_block(shown, ix, old_scope, f"{heading} {counted}")
         ws = c.open_tab(gc, tab, PERF_HEADER)
         c.safe_rewrite(ws, grid)                     # never clear-then-write
         c.pin_formats(ws, PERF_HEADER, PERF_NUM_COLS, PERF_PCT_COLS,

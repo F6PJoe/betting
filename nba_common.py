@@ -78,7 +78,11 @@ PROP_MARKETS = {
 }
 STAT_COL = {"Points": "PTS", "Rebounds": "REB", "Assists": "AST", "Threes": "3PM"}
 
-MODEL_COHORT = "nba-props-v1"
+# Bet History "Model" for new bets: v2 = public-style posting from 5 Dec (bets
+# posted from 11:20 AM whenever they first qualify). v1 (2-4 Dec, posted only
+# at the 85-minute entry) and v0 (1 Dec first night) are earlier cohorts —
+# nba_tracking.cohort_for picks by game date, nba_grade shows each apart.
+MODEL_COHORT = "nba-props-v2"
 
 # The Odds API lists every NBA game 10 minutes AFTER its official tip
 # (9 of 9 games matched on 2026-11-29). Guards and the closing-line cutoff use
