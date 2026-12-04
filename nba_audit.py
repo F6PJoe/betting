@@ -115,7 +115,7 @@ def run_audit(gc, api_key: str) -> list[list]:
             continue
         away_name, home_name = str(r[rix["Game"]]).split(" @ ", 1)
         done.add((pname, c.team_code(home_name), c.team_code(away_name), str(r[rix["Tip (ET)"]])[:10]))
-    tipped = {}
+    tipped, am_expected = {}, set()
     try:
         trial_start = datetime(2026, 12, 1, 18, 30, tzinfo=c.ET)        # first live pass
         for gm in s.games_for([local.date() - timedelta(days=1), local.date()]):
@@ -123,6 +123,8 @@ def run_audit(gc, api_key: str) -> list[list]:
             if max(now - timedelta(hours=36), trial_start) <= tip <= now:
                 d = c.fmt_et(tip)[:10]
                 tipped[(gm["home"], gm["away"], d)] = f"{gm['away']} @ {gm['home']} ({c.fmt_et(tip)})"
+                if t.look_am_window(tip):                 # evening games, 5-22 Dec
+                    am_expected.add((gm["home"], gm["away"], d))
     except Exception as e:                               # noqa: BLE001
         add("Official schedule readable", False, "error", "", f"{type(e).__name__}: {e}")
     no_entry = [g for k, g in tipped.items() if ("entry", *k) not in done]
@@ -141,6 +143,10 @@ def run_audit(gc, api_key: str) -> list[list]:
                 .replace(tzinfo=c.ET) >= looks_live]
         add(f"Every tipped game had its {look} price check (36h)", not gaps, len(gaps), "0",
             "; ".join(gaps[:6]), warn_only=True)
+    # The 11:20 AM morning look (4 Dec): only evening games get one.
+    gaps = [tipped[k] for k in sorted(am_expected) if ("look-am", *k) not in done]
+    add("Every evening game had its 11:20 AM price check (36h)", not gaps, len(gaps), "0",
+        "; ".join(gaps[:6]), warn_only=True)
 
     # Google Sheets caps a spreadsheet at 10 million cells. The logs grow every
     # pass (4 props passes a game since 2 Dec), so warn well before the wall.

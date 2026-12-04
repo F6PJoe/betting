@@ -395,6 +395,7 @@ def run_pass(gc, api_key: str, events: list[dict], pass_name: str,
     One pass over the given games. `cached` maps event_id -> props JSON for a
     no-credit dry run; write=False prints instead of logging.
 
+      look-am  11:20 AM Eastern       record only — no bets (games tipping 4:25 PM+, 5-22 Dec)
       look-4h  ~4 hours before tip    record only — no bets
       entry    ~90 min before tip     the only pass that creates bets
       look-30  ~30 min before tip     record only — no bets

@@ -4,6 +4,9 @@ nba_loop.py — one long NBA run that does everything at the right moments.
     python nba_loop.py --max-minutes 320
 
 WHAT IT DOES
+  LOOK    11:20 AM Eastern, for games tipping 4:25 PM or later — prices
+          recorded, no bets. Shows whether bets could be posted in the morning
+          (owner, 4 Dec; 5-22 Dec only — see nba_tracking.look_am_window).
   LOOK    3 h 55 min before each OFFICIAL tip — prices recorded, no bets.
   ENTRY   85 min before each official tip — after that game's injury report,
           5+ minutes after Joe's latest 15-minute update. Creates the bets.
@@ -25,8 +28,8 @@ It used to stop when nothing was due within 3 hours and wait for GitHub's
 scheduler to start it again. GitHub delivered 1 of 7 scheduled NBA starts in
 24 hours, so last night's bets sat ungraded until the next evening. Now each
 run uses its full budget (sleeping when idle) and the workflow's last step
-(nba_chain.py) starts the next run, so one is always alive. The cron schedule
-stays as a backup starter only.
+(nba_chain.py) starts the next run, so one is always alive. cron-job.org also
+starts it 17 times a day (GitHub's own schedule was removed 2 Dec).
 
 IDEMPOTENCY is keyed on the work's own output: a pass counts as done only when
 its row is in the Runs tab, and that row is written last. A run that starts
@@ -73,26 +76,32 @@ def log(msg: str) -> None:
 # has landed and before his T-6 run. read_joe() re-reads if a run still lands
 # mid-read.
 PASS_WINDOWS = {
-    "look-4h": (235, 100),    # recorded only
+    "look-4h": (t.LOOK_4H_LEAD_MIN, 100),    # recorded only (235 min)
     "entry":   (85, 10),      # creates the bets
     "look-30": (25, 12),      # recorded only
     "close":   (7, 0),        # the closing line
 }
+# Plus the MORNING look (look-am): a fixed clock time, not a time before tip,
+# so it has its own window — nba_tracking.look_am_window.
 # When several are due at once, the most time-critical goes first.
-PASS_ORDER = ("close", "look-30", "entry", "look-4h")
+PASS_ORDER = ("close", "look-30", "entry", "look-4h", "look-am")
 
 
 def plan(games, done, now):
     """({pass: [games due]}, next_action_time, missed_entries) for this moment."""
-    due, missed, nxt = {p: [] for p in PASS_WINDOWS}, [], None
+    due, missed, nxt = {p: [] for p in PASS_ORDER}, [], None
     for gm in games:
         tip = gm["tip_utc"]
         if tip <= now:
             continue
-        for name, (start, end) in PASS_WINDOWS.items():
+        windows = {name: (tip - timedelta(minutes=start), tip - timedelta(minutes=end))
+                   for name, (start, end) in PASS_WINDOWS.items()}
+        am = t.look_am_window(tip)
+        if am:
+            windows["look-am"] = am
+        for name, (opens, closes) in windows.items():
             if (name, gm["event_id"]) in done:
                 continue
-            opens, closes = tip - timedelta(minutes=start), tip - timedelta(minutes=end)
             if opens <= now < closes:
                 due[name].append(gm)
             elif now >= closes:

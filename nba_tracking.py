@@ -29,7 +29,38 @@ import nba_common as c
 
 # Props passes per game, earliest first. Only "entry" creates bets; the two
 # "look" passes record prices so the trial can show WHEN the edge is biggest.
-PASS_NAMES = ("look-4h", "entry", "look-30", "close")
+PASS_NAMES = ("look-am", "look-4h", "entry", "look-30", "close")
+
+# How long before the official tip the 4-hour look opens (nba_loop.PASS_WINDOWS
+# reads it from here, so the morning look below can never overlap it).
+LOOK_4H_LEAD_MIN = 235
+
+# ── Morning look (owner, 2026-12-04) ──────────────────────────────────────────
+# One record-only price check at 11:20 AM Eastern for each evening game. It lets
+# the trial show whether bets could go on the sheet in the morning, when
+# subscribers plan their day, without being worse than the 85-minute bets.
+# Earlier means before the day's injury news and with fewer props posted, but
+# against softer lines; which wins is measured, not guessed.
+#   11:20 sits clear of Joe's hourly run (starts :12, lands :13-:14).
+#   The window shuts at 12:30 PM: a "morning" price taken later would mislabel
+#   the study (the same rule as PASS_WINDOWS: never run a pass late).
+#   Only games whose 4-hour look opens after 12:30 (tip 4:25 PM or later) get
+#   one; for an afternoon game the 4-hour look already is the morning look.
+#   Approved "for the rest of the trial": 5 Dec to 22 Dec only.
+LOOK_AM_OPENS, LOOK_AM_CLOSES = (11, 20), (12, 30)       # Eastern clock times
+LOOK_AM_FIRST_DAY, LOOK_AM_LAST_DAY = "2026-12-05", "2026-12-22"
+
+
+def look_am_window(tip_utc):
+    """(opens, closes) for this game's morning look, or None if it gets none."""
+    tip_et = tip_utc.astimezone(c.ET)
+    if not LOOK_AM_FIRST_DAY <= tip_et.strftime("%Y-%m-%d") <= LOOK_AM_LAST_DAY:
+        return None
+    opens = tip_et.replace(hour=LOOK_AM_OPENS[0], minute=LOOK_AM_OPENS[1], second=0, microsecond=0)
+    closes = tip_et.replace(hour=LOOK_AM_CLOSES[0], minute=LOOK_AM_CLOSES[1], second=0, microsecond=0)
+    if tip_et - timedelta(minutes=LOOK_4H_LEAD_MIN) < closes:
+        return None
+    return opens, closes
 
 BET_HISTORY_TAB = "Bet History"
 LINE_LOG_TAB = "Line Log"
