@@ -38,7 +38,7 @@ NBA_SHEET_ID = "1jLUtY5o4YK08Q66YORrU4c4-CNanE6bK5ip6UhYfmdM"   # "F6P NBA Betti
 # this sheet and shares it with the service account (Editor): the service
 # account cannot create files itself (its Drive storage quota is 0, 2026-12-06).
 # Blank = not set up yet; the archive job then does nothing and the audit says so.
-NBA_ARCHIVE_SHEET_ID = ""
+NBA_ARCHIVE_SHEET_ID = "1oJPPi67muhsGUX8hZhYWilT3nO0etGZbI5GPlTkK_xc"   # "NBA Betting Model Archive", shared 2026-12-06
 # Joe's "NBA Projections". We have edit rights on it, but the model must
 # NEVER write to it — it is his DFS product. Read-only by convention.
 JOE_SHEET_ID = "1n-TX4rcUubQ8TKWR5y5v1cs1KHKCc25l5y5idjaBH7M"

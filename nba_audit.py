@@ -218,7 +218,8 @@ def run_audit(gc, api_key: str) -> list[list]:
                 f"oldest game {st_['oldest'] or '-'}", keeps,
                 (f"archive sheet {st_['archive_cells']:,} cells — nearly full, make a second one" if full else
                  f"{st_['days_waiting']} days behind — the 3-7 AM archive has not been running"
-                 if st_["days_waiting"] > 2 else f"archive sheet {st_['archive_cells']:,} cells"),
+                 if st_["days_waiting"] > 2 else
+                 f"archive sheet {st_['archive_cells']:,} cells; next rows move on {st_['first_move']} (3-7 AM)"),
                 warn_only=True)
     except Exception as e:                               # noqa: BLE001
         add("Log archive readable", False, "error", "", f"{type(e).__name__}: {e}", warn_only=True)

@@ -39,7 +39,7 @@ SAFETY (this deletes rows from a live sheet):
 Usage (all safe while the GitHub loop runs; none of them deletes anything):
     python nba_archive.py --status
     python nba_archive.py --dry-run [--today 2026-12-12]
-    python nba_archive.py --self-test        # round trip on the archive sheet
+    python nba_archive.py --self-test        # full move on temporary tabs of the archive sheet
 """
 from __future__ import annotations
 
@@ -315,14 +315,25 @@ def open_archive(gc) -> dict:
     """The archive sheet's log tabs, created on first use (plus a Read Me)."""
     sh = c.spreadsheet(gc, c.NBA_ARCHIVE_SHEET_ID)
     tabs = sh.worksheets()
-    if not any(w.title == README_TAB for w in tabs):
-        if len(tabs) == 1 and not tabs[0].get_all_values():
+    titles = {w.title for w in tabs}
+    if README_TAB not in titles:
+        blank = len(tabs) == 1 and not any(str(x).strip() for r in tabs[0].get_all_values() for x in r)
+        if blank:
             ws = tabs[0]                                 # the new sheet's blank first tab
             ws.update_title(README_TAB)
         else:
             ws = sh.add_worksheet(title=README_TAB, rows=20, cols=1)
         ws.update(README, "A1", value_input_option="RAW")
-    return {tab: c.open_tab(gc, tab, ARCHIVE_HEADER, sheet_id=c.NBA_ARCHIVE_SHEET_ID) for tab, _ in LOGS}
+    out = {}
+    for tab, _ in LOGS:
+        out[tab] = c.open_tab(gc, tab, ARCHIVE_HEADER, sheet_id=c.NBA_ARCHIVE_SHEET_ID)
+        if tab not in titles:                            # just created: easier on the eye
+            try:
+                out[tab].freeze(rows=1)
+                out[tab].format(f"{DATA_LETTER}:{DATA_LETTER}", {"wrapStrategy": "CLIP"})
+            except Exception:                            # noqa: BLE001 — looks only
+                pass
+    return out
 
 
 def in_window(now_et: datetime) -> bool:
@@ -555,8 +566,44 @@ def self_test(gc) -> str:
             raise ArchiveError(f"self-test: a {CELL_LIMIT:,}-character cell did not survive")
     finally:
         sh.del_worksheet(ws)
-    return (f"ok: {len(rows)} rows in {len(packed)} archive rows read back identically, and a "
-            f"{CELL_LIMIT:,}-character cell survived; temporary tab removed")
+    first = (f"round trip ok: {len(rows)} rows in {len(packed)} archive rows read back identically, "
+             f"and a {CELL_LIMIT:,}-character cell survived")
+
+    # The whole move on Google itself: copy, read back, compare, delete through
+    # the never-retrying client, check — on a temporary "main" tab, never the
+    # real one. Then once more, which must move nothing.
+    header = list(t.LINE_LOG_HEADER)
+    src = []
+    for day in ("2026-11-01", "2026-11-02", "2026-11-03"):
+        for g in range(2):
+            for k, pass_name in enumerate(("entry", "close")):
+                for q in range(3):
+                    src.append([f"{day}T2{g}:{k}5:00+00:00", pass_name, f"selftest{day[-2:]}{g}",
+                                f'Team "A", {g} @ Team B', f"{day} 0{7 + g}:00 PM",
+                                f"{day}T2{g + 3}:00:00+00:00", f"Player {q} é", "Points",
+                                f"Player {q} Over", 10.5 + q, -110 - q, "DraftKings", 3 if q else 1])
+    expect = [[cell_text(v) for v in r] for r in src]
+    main_ws = sh.add_worksheet(title="Self-test main", rows=len(src) + 10, cols=len(header))
+    arch_ws = sh.add_worksheet(title="Self-test archive", rows=20, cols=len(ARCHIVE_HEADER))
+    try:
+        main_ws.update([header] + src, "A1", value_input_option="RAW")
+        arch_ws.update([ARCHIVE_HEADER], "A1", value_input_option="RAW")
+        plain = c.get_client(retry=False).open_by_key(c.NBA_ARCHIVE_SHEET_ID).worksheet(main_ws.title)
+        res = archive_log(main_ws, plain, arch_ws, "2026-11-03", "self-test")
+        left = read_block(main_ws, 2, len(src) + 1, len(header))
+        back = []
+        for r in arch_ws.get_all_values()[1:]:
+            back += decode(r[DATA_COL - 1])[1]
+        if res["moved"] != 24 or left != expect[24:] or back != expect[:24]:
+            raise ArchiveError(f"self-test: the move did not come out exact ({res})")
+        again = archive_log(main_ws, plain, arch_ws, "2026-11-03", "self-test")
+        if again["moved"] or len(arch_ws.get_all_values()) != 1 + res["groups"]:
+            raise ArchiveError("self-test: a second run moved or copied something")
+    finally:
+        sh.del_worksheet(main_ws)
+        sh.del_worksheet(arch_ws)
+    return (f"{first}; full move ok: {res['moved']} of {len(src)} rows moved as {res['groups']} checks, "
+            "the rest untouched, a second run moved nothing; temporary tabs removed")
 
 
 def main() -> int:
