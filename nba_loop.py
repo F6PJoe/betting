@@ -25,6 +25,9 @@ WHAT IT DOES (props: nba_tracking.pass_windows; public-style from 5 Dec)
           6 AM) — so last night is graded by ~2 AM and ready first thing in
           the morning (owner, 2026-12-02). Free (ESPN).
   AUDIT   every hour: Pipeline Health stays current, not only at run end.
+  ARCHIVE once a morning, 3-7 AM Eastern: Line Log / Projection Log rows of
+          games more than 8 days old move to the archive sheet, so the main
+          sheet stays far below Google's 10M-cell limit (nba_archive.py).
 
 WHY IT NEVER EXITS EARLY ANY MORE (2026-12-02)
 ----------------------------------------------
@@ -46,6 +49,7 @@ import sys
 import time
 from datetime import timedelta
 
+import nba_archive as ar
 import nba_audit as a
 import nba_common as c
 import nba_grade as g
@@ -245,6 +249,7 @@ def main() -> int:
     # persistent error must not spend 4 credits per game on every iteration.
     attempted, failures = set(), {}
     model, model_day, next_totals = None, None, c.now_utc()
+    archived_on = None
     while True:
         now = c.now_utc()
         now_et = now.astimezone(c.ET)
@@ -320,6 +325,18 @@ def main() -> int:
         if now >= next_audit:
             audit_round()
             next_audit = now + timedelta(minutes=args.audit_every)
+
+        # ── Archive old log rows: once a morning, 3-7 AM ET, no pass due soon ──
+        # Copies, reads back and compares BEFORE deleting anything (nba_archive).
+        if (ar.in_window(now_et) and archived_on != now_et.date()
+                and (nxt is None or nxt - now > timedelta(minutes=20))):
+            archived_on = now_et.date()
+            try:
+                res = ar.archive_logs(gc)
+                log(f"archive: {res.get('note') or res.get('skipped') or 'nothing old enough to move'}")
+            except Exception as e:                       # noqa: BLE001
+                log(f"!! archive failed ({type(e).__name__}: {e}) — rows are only deleted after "
+                    "their copy was read back; tomorrow morning retries")
 
         if any_due:
             continue                                      # re-plan immediately

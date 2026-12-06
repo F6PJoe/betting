@@ -13,6 +13,7 @@ workflow colours.
 import sys
 from datetime import datetime, timedelta
 
+import nba_archive as ar
 import nba_common as c
 import nba_schedule as s
 import nba_tracking as t
@@ -26,6 +27,15 @@ PROJECTED_ALARM = 17000
 def _rows(gc, tab, header):
     h, r = c.read_rows(c.open_tab(gc, tab, header))
     return {k: i for i, k in enumerate(h)}, r
+
+
+def _run_age_h(r, rix, local) -> float | None:
+    """Hours since a Runs row (its Time (ET)), or None if unreadable."""
+    try:
+        then = datetime.strptime(str(r[rix["Time (ET)"]]), "%Y-%m-%d %I:%M %p").replace(tzinfo=c.ET)
+    except ValueError:
+        return None
+    return (local - then).total_seconds() / 3600
 
 
 def run_audit(gc, api_key: str) -> list[list]:
@@ -179,10 +189,39 @@ def run_audit(gc, api_key: str) -> list[list]:
         cells = sum(sh["properties"]["gridProperties"]["rowCount"] * sh["properties"]["gridProperties"]["columnCount"]
                     for sh in meta.get("sheets", []))
         add("Sheet size (Google's limit is 10,000,000 cells)", cells < 7_000_000, f"{cells:,}",
-            "< 7,000,000", "past this, older Line Log / Projection Log rows need archiving",
+            "< 7,000,000", "the morning archive keeps this low; if it climbs, see 'Log archive' below",
             warn_only=cells < 9_000_000)
     except Exception as e:                               # noqa: BLE001
         add("Sheet size readable", False, "error", "", f"{type(e).__name__}: {e}", warn_only=True)
+
+    # Log archive (nba_archive): rows of games more than RETAIN_DAYS days old
+    # leave the main sheet every morning, 3-7 AM ET. Warn-only: the sheet-size
+    # check above is the hard alarm.
+    try:
+        st_ = ar.status(gc, local.date())
+        keeps = f"keeps {ar.RETAIN_DAYS} days"
+        failed = [r for r in runs if str(r[rix["Pass"]]) == ar.RUNS_PASS
+                  and str(r[rix["Note"]]).startswith("archive FAILED")
+                  and (_run_age_h(r, rix, local) if _run_age_h(r, rix, local) is not None else 99) <= 36]
+        if failed:
+            add("Log archive (old rows leave the main sheet)", False, "failed", keeps,
+                str(failed[0][rix["Note"]])[:300], warn_only=True)
+        elif not st_["configured"]:
+            add("Log archive (old rows leave the main sheet)", st_["days_waiting"] == 0, "not set up yet", keeps,
+                f"{st_['days_waiting']} day(s) of old rows waiting — the owner shares an archive sheet first"
+                if st_["days_waiting"] else
+                f"nothing is old enough to move until {st_['first_move']}; needs an archive sheet by then",
+                warn_only=True)
+        else:
+            full = st_["archive_cells"] >= ar.ARCHIVE_FULL_AT
+            add("Log archive (old rows leave the main sheet)", st_["days_waiting"] <= 2 and not full,
+                f"oldest game {st_['oldest'] or '-'}", keeps,
+                (f"archive sheet {st_['archive_cells']:,} cells — nearly full, make a second one" if full else
+                 f"{st_['days_waiting']} days behind — the 3-7 AM archive has not been running"
+                 if st_["days_waiting"] > 2 else f"archive sheet {st_['archive_cells']:,} cells"),
+                warn_only=True)
+    except Exception as e:                               # noqa: BLE001
+        add("Log archive readable", False, "error", "", f"{type(e).__name__}: {e}", warn_only=True)
 
     # 5. Name matching to Joe's sheet (today's passes).
     today = local.strftime("%Y-%m-%d")

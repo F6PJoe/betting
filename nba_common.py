@@ -34,6 +34,11 @@ ET = ZoneInfo("America/New_York")
 
 # ── Sheets ────────────────────────────────────────────────────────────────────
 NBA_SHEET_ID = "1jLUtY5o4YK08Q66YORrU4c4-CNanE6bK5ip6UhYfmdM"   # "F6P NBA Betting Model"
+# Where nba_archive.py moves old Line Log / Projection Log rows. The OWNER makes
+# this sheet and shares it with the service account (Editor): the service
+# account cannot create files itself (its Drive storage quota is 0, 2026-12-06).
+# Blank = not set up yet; the archive job then does nothing and the audit says so.
+NBA_ARCHIVE_SHEET_ID = ""
 # Joe's "NBA Projections". We have edit rights on it, but the model must
 # NEVER write to it — it is his DFS product. Read-only by convention.
 JOE_SHEET_ID = "1n-TX4rcUubQ8TKWR5y5v1cs1KHKCc25l5y5idjaBH7M"
@@ -206,16 +211,19 @@ def fmt_et(dt: datetime | None) -> str:
 
 
 # ── Google Sheets ─────────────────────────────────────────────────────────────
-def get_client():
+def get_client(retry: bool = True):
     """Sheets client that RETRIES rate-limit (429) and server errors with
     backoff. Google allows 60 reads a minute per service account; the first live
-    entry pass (2026-12-01) blew through that and crashed the loop mid-evening."""
-    from gspread.http_client import BackOffHTTPClient
+    entry pass (2026-12-01) blew through that and crashed the loop mid-evening.
+
+    retry=False is for a DELETE only (nba_archive): retrying a delete whose
+    first attempt went through but reported an error would delete the NEXT rows."""
+    from gspread.http_client import BackOffHTTPClient, HTTPClient
     path = os.path.join(HERE, "google_credentials.json")
     creds = Credentials.from_service_account_file(
         path, scopes=["https://www.googleapis.com/auth/spreadsheets",
                       "https://www.googleapis.com/auth/drive"])
-    return gspread.authorize(creds, http_client=BackOffHTTPClient)
+    return gspread.authorize(creds, http_client=BackOffHTTPClient if retry else HTTPClient)
 
 
 # One Spreadsheet object per sheet and one verified Worksheet per tab, per
