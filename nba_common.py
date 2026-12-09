@@ -270,10 +270,17 @@ def safe_rewrite(worksheet, grid: list[list]) -> None:
     grid = [[_clean_cell(c) for c in row] for row in grid]
     n_rows = len(grid)
     n_cols = max((len(r) for r in grid), default=0)
-    grid = [r + [""] * (n_cols - len(r)) for r in grid]
     if n_rows > worksheet.row_count or n_cols > worksheet.col_count:
         worksheet.resize(rows=max(n_rows, worksheet.row_count),
                          cols=max(n_cols, worksheet.col_count))
+    # Pad every row out to the tab's FULL width, so leftover columns to the
+    # right are blanked by this same write (no extra API call). Rows below are
+    # blanked after. Without this, a layout that drops columns leaves the old
+    # header and values on show: Performance kept two dead columns (O-P, "Avg
+    # CLV Price (pts)", "Bets With CLV") after a06da74 cut its header from 16
+    # to 14 — found 2026-12-08.
+    width = max(n_cols, worksheet.col_count)
+    grid = [r + [""] * (width - len(r)) for r in grid]
     worksheet.update(grid, "A1", value_input_option="RAW")
     if worksheet.row_count > n_rows:
         last_col = gspread.utils.rowcol_to_a1(1, max(n_cols, worksheet.col_count))
