@@ -151,6 +151,24 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         run: python nfl_analyze_edges.py
 
+      # WEEKLY, and it paces itself. --if-stale 7 exits in about a second on
+      # six days out of seven, so this costs nothing on an ordinary morning;
+      # on the seventh it refits beta from the Projection Log and the season's
+      # play-by-play, which takes a couple of minutes.
+      #
+      # Staleness, NOT a weekday, is the trigger. This repo's scheduler drops
+      # firings (10-29% delivered through 13 Dec), so a job keyed to Tuesday
+      # would skip a whole week every time Tuesday went missing.
+      #
+      # Runs BEFORE the pipeline audit so the audit's 'Projection skill (beta)'
+      # and 'Beta audit freshness' checks read a fresh measurement. It writes
+      # the 'Beta Audit' tab and never touches CALIBRATION - changing a staking
+      # constant is the owner's call, not a side effect of a health check.
+      - name: Beta audit (weekly, self-paced)
+        if: always() && steps.gate.outputs.run == 'true'
+        continue-on-error: true
+        run: python nfl_beta_audit.py --if-stale 7
+
       # Last, and never allowed to fail the run: the picks are already written by
       # this point, and a finding inside the audit must not mask a successful
       # morning. if:always() so it STILL runs when an earlier step crashed —

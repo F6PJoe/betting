@@ -47,6 +47,9 @@ ACCEPTED = {
     # the weekly sheet, so there is no longer anything to check. It is not
     # listed as accepted, because an accepted check still runs and still has to
     # be read past every time.
+    "Projection skill (beta)":
+        "no market has cleared the bar since 2026-12-02 - this is a model "
+        "finding tracked weekly, not a pipeline fault",
     # "Prop tracking gate" was accepted while props were deliberately gated off.
     # They have been tracking since 2026-08-30, so the gate being CLOSED is now
     # a real problem, not an expected state — accepting it would mask exactly
@@ -356,6 +359,75 @@ def audit(gc) -> list:
                    "organic sheet's Update Date tab for a refresh")
     except Exception as e:
         _check(results, "Prop level bias", False, "could not measure", str(e))
+
+    # PROJECTION SKILL. The only check that asks whether the model knows
+    # anything, as opposed to whether the plumbing ran. It READS the tab that
+    # nfl_beta_audit.py writes weekly and deliberately does not refit here: a
+    # refit loads a season of play-by-play, and the daily audit has to stay
+    # cheap enough to run on every morning firing.
+    try:
+        import nfl_beta_audit as beta_audit
+        measured, brows = beta_audit.latest_measured(gc)
+
+        def _bnum(r, i):
+            try:
+                return float(str(r[i]).strip())
+            except (ValueError, IndexError, TypeError):
+                return None
+
+        if not measured:
+            _check(results, "Beta audit freshness", True, "not measured yet",
+                   "first run: python nfl_beta_audit.py")
+        else:
+            age = (now.date() - datetime.strptime(measured[:10],
+                                                  "%Y-%m-%d").date()).days
+            # CONTROL ROWS FIRST. The control regresses the market line on the
+            # actual result. If it collapses, the join or the actuals are
+            # broken and every beta on the tab is garbage. Without this check,
+            # "we have no edge" and "the script is wrong" look identical - and
+            # the 09-11 wipe was exactly that, NaN play-by-play yards grading
+            # as zeros.
+            #
+            # THE BAND IS DELIBERATELY WIDE, not sloppy. Discrete low-count
+            # markets attenuate: Pass TDs measured +0.593 on 2026-12-13 with
+            # t +2.64 because actual TDs are 0-4 against lines that barely
+            # leave 1.5-2.5, so there is almost no variance in x to fit. A band
+            # tight enough to call that broken would false-alarm every week,
+            # and a check that cries wolf stops being read. The failure this
+            # must catch is a collapse toward zero, so it tests magnitude
+            # against a floor AND significance.
+            bad = []
+            for r in brows:
+                if str(r[2]) != "control":
+                    continue
+                b, t = _bnum(r, 3), _bnum(r, 5)
+                if b is None or t is None or not (0.45 <= abs(b) <= 2.0) \
+                        or abs(t) < 2.0:
+                    bad.append(r[1])
+            if bad:
+                _check(results, "Beta audit freshness", False,
+                       f"CONTROL out of range for {', '.join(sorted(set(bad)))}",
+                       "the fit itself is broken - ignore every beta on the "
+                       f"'{beta_audit.BETA_TAB}' tab until this is fixed")
+            else:
+                _check(results, "Beta audit freshness", age <= 8,
+                       f"last measured {age}d ago ({measured[:10]}), "
+                       f"{len(brows)} row(s)",
+                       "the weekly refit has stopped - the morning routine "
+                       "runs nfl_beta_audit.py --if-stale 7")
+
+            skilled = sorted({r[1] for r in brows if str(r[2]) == "ours"
+                              and str(r[8]).strip().upper() == "YES"})
+            _check(results, "Projection skill (beta)", bool(skilled),
+                   (f"{', '.join(skilled)} clear t>={beta_audit.MIN_BETA_T}"
+                    if skilled else
+                    f"no market clears t>={beta_audit.MIN_BETA_T}"),
+                   f"fit on the UNSELECTED Projection Log; see the "
+                   f"'{beta_audit.BETA_TAB}' tab. CALIBRATION is only changed "
+                   f"on the owner's say-so.")
+    except Exception as e:
+        _check(results, "Beta audit freshness", False,
+               "could not read the beta audit", str(e))
 
     return [[today + " " + now.strftime("%H:%M")] + row for row in results]
 
