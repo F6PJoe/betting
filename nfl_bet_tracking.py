@@ -237,6 +237,28 @@ def _clean_cell(v):
     return v
 
 
+# A closing line is only a closing line if it was taken near the close.
+#
+# TWICE BITTEN. On 2026-11-28, 130 bets / 66.3u carried a "Closing Line" taken
+# 2-21h before kickoff. It was written up as "CLV was wrong, not blank" and
+# never guarded, so when the sheet hit its cell limit and appends died for four
+# days (2026-12-19..23), Week 16's whole Sunday slate came back with closing
+# lines up to 50 HOURS old and CLV numbers that looked perfectly valid.
+#
+# 120 MINUTES, not 60: NFL inactives drop at T-90 and move lines materially - a
+# QB scratch is worth points, not cents - so a line taken before that is pricing
+# a different game and is not comparable. Measured over 224 played games the
+# median snapshot age is 15 min and 83% land inside 120, so this threshold
+# catches real failures without discarding ordinary timing jitter.
+#
+# A WRONG CLV IS WORSE THAN A MISSING ONE. CLV is the only signal in this model
+# that has ever measured as real (beat-close +4.0% vs -10.7%, p=0.038), so a
+# plausible-looking number computed against a two-day-old line quietly poisons
+# the one diagnostic worth trusting. The Closing Line is still recorded for the
+# record; only the CLV columns are withheld.
+CLV_MAX_SNAPSHOT_AGE_MIN = 120
+
+
 def safe_rewrite(worksheet, grid: list[list]) -> None:
     """
     Replace a tab's contents WITHOUT ever leaving it empty.
@@ -777,7 +799,7 @@ def capture_closing_and_clv(gc) -> dict:
         if k:
             kickoff_by_game.setdefault(str(q.get("Game ID")), k)
 
-    captured = pending = no_snapshot = backfilled = 0   # `now` set above
+    captured = pending = no_snapshot = backfilled = stale_clv = 0  # `now` set above
 
     for r in rows:
         if str(r[ix["Closing Captured"]]).strip():
@@ -836,10 +858,17 @@ def capture_closing_and_clv(gc) -> dict:
         r[ix["Closing Price"]] = closing_price if closing_price is not None else ""
         r[ix["Closing Captured"]] = last_ts.strftime("%Y-%m-%dT%H:%M:%S+00:00")
 
-        cl = clv_line_points(bet_type, str(r[ix["Side"]]), entry_line, closing_line)
-        cp = clv_price_pct(entry_price, closing_price)
-        r[ix["CLV Line"]] = cl if cl is not None else ""
-        r[ix["CLV Price %"]] = cp if cp is not None else ""
+        # See CLV_MAX_SNAPSHOT_AGE_MIN. Record the line, withhold the CLV.
+        snapshot_age_min = (kickoff - last_ts).total_seconds() / 60
+        if snapshot_age_min > CLV_MAX_SNAPSHOT_AGE_MIN:
+            r[ix["CLV Line"]] = ""
+            r[ix["CLV Price %"]] = ""
+            stale_clv += 1
+        else:
+            cl = clv_line_points(bet_type, str(r[ix["Side"]]), entry_line, closing_line)
+            cp = clv_price_pct(entry_price, closing_price)
+            r[ix["CLV Line"]] = cl if cl is not None else ""
+            r[ix["CLV Price %"]] = cp if cp is not None else ""
         captured += 1
 
     if captured or backfilled:
@@ -847,7 +876,8 @@ def capture_closing_and_clv(gc) -> dict:
         _pin_numeric_formats(bh, header, BET_HISTORY_NUMERIC_COLS)
 
     return {"captured": captured, "pending": pending,
-            "no_snapshot": no_snapshot, "backfilled": backfilled}
+            "no_snapshot": no_snapshot, "backfilled": backfilled,
+            "stale_clv": stale_clv}
 
 
 # ── Projection log ────────────────────────────────────────────────────────────
