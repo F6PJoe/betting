@@ -250,13 +250,12 @@ def read_block(wsheet, first: int, last: int, width: int) -> list[list[str]]:
 def _delete_client():
     """A client that NEVER retries - see safety note 3 in the docstring.
 
-    nfl_analyze_edges.get_client() happens not to retry today, but building
-    this explicitly means a future retry/backoff wrapper added there cannot
-    silently make deletes unsafe.
+    get_client() gained backoff on 2026-12-23, which makes this explicit
+    retry=False load-bearing rather than decorative: an automatic retry of a
+    delete whose first attempt went through would delete the NEXT rows - rows
+    that were never archived.
     """
-    creds = Credentials.from_service_account_file(edges.CREDS_FILE,
-                                                  scopes=edges.SCOPES)
-    return gspread.authorize(creds)
+    return edges.get_client(retry=False)
 
 
 def _archive_tab(arch_sh, title: str):

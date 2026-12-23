@@ -64,9 +64,33 @@ SNAPSHOT_KICKOFF_WINDOW_H = 3
 
 
 # ── Google Sheets helpers ──────────────────────────────────────────────────────
-def get_client():
+def get_client(retry: bool = True):
+    """Sheets client that RETRIES rate limits (429) and server errors with
+    backoff.
+
+    Google allows 60 reads a minute per service account. NBA learned this on
+    2026-12-01 when its first live entry pass blew through the quota and
+    crashed the loop mid-evening; NFL had no backoff at all until the archive
+    drain died the same way on 2026-12-23. A morning run reads far more than
+    60 times, so this is not a corner case.
+
+    Retrying is safe for everything NFL does destructively - clear() and
+    batch_clear() land on the same result whether they run once or twice.
+
+    retry=False is for a DELETE only (nfl_archive). Retrying a delete whose
+    first attempt went through but reported an error would delete the NEXT
+    rows - rows that were never archived.
+
+    Appends are not at risk of being written twice here: gspread's
+    BackOffHTTPClient retries 408 and 429 ONLY, not 5xx (checked against
+    gspread 6.2.1), and a 429 means the request was rejected outright rather
+    than half-applied. The audit's "No duplicate bets" check would catch it
+    regardless.
+    """
+    from gspread.http_client import BackOffHTTPClient, HTTPClient
     creds = Credentials.from_service_account_file(CREDS_FILE, scopes=SCOPES)
-    return gspread.authorize(creds)
+    return gspread.authorize(
+        creds, http_client=BackOffHTTPClient if retry else HTTPClient)
 
 
 def ws(gc, sheet_id: str, tab: str, header: list[str] | None = None):
