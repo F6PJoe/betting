@@ -360,6 +360,42 @@ def audit(gc) -> list:
     except Exception as e:
         _check(results, "Prop level bias", False, "could not measure", str(e))
 
+    # SHEET SIZE. This is the alarm that did not exist on 2026-12-23, when the
+    # whole pipeline had been dead for four days and nothing said so.
+    #
+    # WHAT HAPPENED: the spreadsheet hit 19,999,932 cells against a hard
+    # ceiling of 20,000,000 and no tab could grow, so every append and every
+    # grid-growing rewrite failed. Symptoms were baffling without this check -
+    # "Analyze edges" failed while grading passed (grading rewrites in place
+    # and does not grow the grid), and the crash crept earlier each day as the
+    # last few thousand free cells were used up. Nine of ten morning runs
+    # failed before anyone noticed.
+    #
+    # The Line Log was 90% of it: 894,863 rows, and it had been provisioned at
+    # 20 columns while its header is 11, so 8.05M cells were empty padding.
+    # Trimming the padding bought 8.5M cells back without deleting a row.
+    #
+    # Threshold 15M, not something tighter: the Line Log grows roughly 89k
+    # cells a day in season, so 15M leaves about seven weeks to act - enough
+    # warning to archive deliberately rather than in a panic mid-slate.
+    try:
+        meta = gc.open_by_key(edges.NFL_SHEET_ID).fetch_sheet_metadata()
+        per_tab = []
+        cells = 0
+        for sh_ in meta.get("sheets", []):
+            gp = sh_["properties"]["gridProperties"]
+            n = gp["rowCount"] * gp["columnCount"]
+            cells += n
+            per_tab.append((n, sh_["properties"]["title"]))
+        per_tab.sort(reverse=True)
+        biggest = ", ".join(f"{t} {n:,}" for n, t in per_tab[:3])
+        _check(results, "Sheet size", cells < 15_000_000,
+               f"{cells:,} cells ({cells / 20_000_000:.0%} of the 20,000,000 limit)",
+               f"largest: {biggest}. Over 15M, archive old Line Log rows off "
+               f"this spreadsheet - at 20M every write fails at once.")
+    except Exception as e:
+        _check(results, "Sheet size", False, "could not read sheet metadata", str(e))
+
     # PROJECTION SKILL. The only check that asks whether the model knows
     # anything, as opposed to whether the plumbing ran. It READS the tab that
     # nfl_beta_audit.py writes weekly and deliberately does not refit here: a
