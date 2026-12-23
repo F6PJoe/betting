@@ -67,6 +67,7 @@ import gzip
 import hashlib
 import io
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 
 import gspread
@@ -82,6 +83,15 @@ CHUNK_ROWS = 10_000          # main-sheet rows per copy/check/delete cycle
 MAX_CHUNKS = 12              # per log per run; a backlog clears over a few days
 CELL_LIMIT = 45_000          # chars per archive cell (Google's cap is 50,000)
 ARCHIVE_FULL_AT = 8_000_000  # archive cells: time for a second archive sheet
+
+# Google allows 60 read requests a minute per user. A chunk costs 4 reads, so
+# an unpaced drain trips the quota in seconds - the first full-speed attempt
+# died on a 429 about a tenth of the way through. gspread does not retry, and
+# the delete MUST NOT be retried, so the answer is to stay under the limit and
+# to back off on reads only.
+THROTTLE_SEC = 4.0           # pause between chunks: 4 reads / 4s = 60/min
+RETRY_MAX = 5                # attempts for a READ that comes back 429/5xx
+RETRY_BASE_SEC = 5.0
 
 ARCHIVE_HEADER = ["Archived (ET)", "Logged", "Game", "Game ID",
                   "Rows", "Checksum", "Data"]
@@ -99,6 +109,50 @@ LOGS = (
 
 class ArchiveError(RuntimeError):
     """Any check failed. Nothing further is deleted this run."""
+
+
+def _status(ex) -> int | None:
+    resp = getattr(ex, "response", None)
+    code = getattr(resp, "status_code", None) or getattr(ex, "code", None)
+    if code is None:
+        for c in (429, 500, 502, 503):
+            if str(c) in str(ex)[:40]:
+                return c
+    return code
+
+
+def _read(fn, *args, **kwargs):
+    """Run a READ, backing off on 429 and 5xx.
+
+    Reads only, and never the delete: retrying a delete that had in fact gone
+    through would remove rows that were never archived (safety note 3). An
+    append is not retried either - a duplicate archive row would throw off the
+    read-back's position check. A failed run is finished by the next one.
+    """
+    delay = RETRY_BASE_SEC
+    for attempt in range(RETRY_MAX):
+        try:
+            return fn(*args, **kwargs)
+        except gspread.exceptions.APIError as ex:
+            if _status(ex) not in (429, 500, 502, 503) or attempt == RETRY_MAX - 1:
+                raise
+            print(f"   (read backed off {delay:.0f}s on "
+                  f"{_status(ex)}, attempt {attempt + 1})", flush=True)
+            time.sleep(delay)
+            delay *= 2
+
+
+def _appended(resp) -> tuple[int, int]:
+    """(first row, count) of what append_rows just wrote, from its own reply.
+
+    Saves re-reading the whole Checksum column every chunk just to find where
+    the rows landed - one fewer read per chunk, and exact rather than inferred.
+    """
+    rng = str(resp.get("updates", {}).get("updatedRange", ""))
+    tail = rng.split("!")[-1]
+    first = int("".join(ch for ch in tail.split(":")[0] if ch.isdigit()))
+    last = int("".join(ch for ch in tail.split(":")[-1] if ch.isdigit()))
+    return first, last - first + 1
 
 
 # -- encoding ----------------------------------------------------------------
@@ -189,7 +243,7 @@ def read_block(wsheet, first: int, last: int, width: int) -> list[list[str]]:
         return []
     end = gspread.utils.rowcol_to_a1(1, width)
     end = "".join(ch for ch in end if ch.isalpha())
-    vals = wsheet.get_values(f"A{first}:{end}{last - 1}")
+    vals = _read(wsheet.get_values, f"A{first}:{end}{last - 1}")
     return [[cell_text(c) for c in r] + [""] * (width - len(r)) for r in vals]
 
 
@@ -220,7 +274,7 @@ def _archive_tab(arch_sh, title: str):
 
 
 def existing_checksums(arch) -> set:
-    col = arch.col_values(CHECKSUM_COL)[1:]
+    col = _read(arch.col_values, CHECKSUM_COL)[1:]
     return {str(c).strip() for c in col if str(c).strip()}
 
 
@@ -231,7 +285,7 @@ def archive_log(main, delete_ws, arch, header: list[str], order_col: str,
     """Move one log's rows older than `cutoff`. Raises ArchiveError the moment
     any check fails, before anything is deleted."""
     width = len(header)
-    live_header = [str(h) for h in main.row_values(1)][:width]
+    live_header = [str(h) for h in _read(main.row_values, 1)][:width]
     if live_header != header:
         raise ArchiveError(
             f"{main.title}: header on the sheet does not match the code "
@@ -246,7 +300,7 @@ def archive_log(main, delete_ws, arch, header: list[str], order_col: str,
     # rows on each of 73 chunks, which made the initial drain unworkable. Safety
     # does not rest on this value staying fresh: step 3 below re-reads the top
     # block and compares it to exactly what was archived before any delete.
-    remaining = old_prefix(main.col_values(oc + 1)[1:], cutoff)
+    remaining = old_prefix(_read(main.col_values, oc + 1)[1:], cutoff)
 
     while chunks < max_chunks and remaining > 0:
         took = min(remaining, CHUNK_ROWS)
@@ -288,16 +342,21 @@ def archive_log(main, delete_ws, arch, header: list[str], order_col: str,
 
         # 1. Copy.
         if payload:
-            arch.append_rows(payload, value_input_option="RAW",
-                             table_range="A1")
+            resp = arch.append_rows(payload, value_input_option="RAW",
+                                    table_range="A1")
+            start, wrote = _appended(resp)
+            if wrote != len(payload):
+                raise ArchiveError(
+                    f"{main.title}: append reported {wrote} row(s) for "
+                    f"{len(payload)} sent - nothing deleted")
 
         # 2. Read every copy back and compare row for row.
         if payload:
-            col = arch.col_values(CHECKSUM_COL)
-            start = len(col) - len(payload) + 1
-            back = arch.get_values(
-                f"A{start}:{gspread.utils.rowcol_to_a1(1, DATA_COL).rstrip('1')}"
-                f"{start + len(payload) - 1}")
+            col_letter = "".join(
+                ch for ch in gspread.utils.rowcol_to_a1(1, DATA_COL)
+                if ch.isalpha())
+            back = _read(arch.get_values,
+                         f"A{start}:{col_letter}{start + len(payload) - 1}")
             if len(back) != len(payload):
                 raise ArchiveError(
                     f"{main.title}: wrote {len(payload)} archive row(s) but "
@@ -334,6 +393,8 @@ def archive_log(main, delete_ws, arch, header: list[str], order_col: str,
         newest = order_date(rows[-1][oc])
         remaining -= n
         chunks += 1
+        if remaining > 0:
+            time.sleep(THROTTLE_SEC)       # stay inside the read quota
 
     return {"moved": moved, "groups": groups, "oldest": oldest,
             "newest": newest, "backlog": max(0, remaining)}
