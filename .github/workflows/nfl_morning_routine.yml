@@ -168,6 +168,10 @@ jobs:
         if: always() && steps.gate.outputs.run == 'true'
         continue-on-error: true
         run: python nfl_beta_audit.py --if-stale 7
+      - name: Archive old log rows
+        if: always() && steps.gate.outputs.run == 'true'
+        continue-on-error: true
+        run: python nfl_archive.py --apply
 
       # Last, and never allowed to fail the run: the picks are already written by
       # this point, and a finding inside the audit must not mask a successful

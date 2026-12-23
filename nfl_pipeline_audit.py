@@ -396,6 +396,39 @@ def audit(gc) -> list:
     except Exception as e:
         _check(results, "Sheet size", False, "could not read sheet metadata", str(e))
 
+    # LOG ARCHIVE. The sheet-size check above says the room is running out; this
+    # one says whether the thing that makes room is actually running. The 19-23
+    # Dec outage happened because nothing watched either.
+    try:
+        import nfl_archive as archive
+        try:
+            arch_sh = gc.open_by_key(archive.ARCHIVE_SHEET_ID)
+            reachable, why = True, f"'{arch_sh.title}'"
+        except Exception as ex:
+            reachable, why = False, f"{type(ex).__name__}: {ex}"
+        _check(results, "Log archive reachable", reachable, why,
+               "the owner must share the archive sheet with the service "
+               "account as Editor - it cannot create Google files itself")
+
+        if reachable:
+            cutoff = (now.date() - timedelta(days=archive.RETAIN_DAYS)
+                      ).strftime("%Y-%m-%d")
+            backlog = 0
+            for tab, header, order_col, _keys in archive.LOGS:
+                col = sh.worksheet(tab).col_values(
+                    header.index(order_col) + 1)[1:]
+                backlog += archive.old_prefix(col, cutoff)
+            # one morning run clears MAX_CHUNKS * CHUNK_ROWS rows per log, so a
+            # backlog over a few runs' worth means archiving has stalled
+            ceiling = archive.MAX_CHUNKS * archive.CHUNK_ROWS * 4
+            _check(results, "Log archive backlog", backlog <= ceiling,
+                   f"{backlog:,} row(s) older than {cutoff} still in the main sheet",
+                   f"over {ceiling:,} means the archive step is not keeping up - "
+                   f"check the 'Archive old log rows' step in the morning run")
+    except Exception as e:
+        _check(results, "Log archive reachable", False,
+               "could not check the archive", str(e))
+
     # PROJECTION SKILL. The only check that asks whether the model knows
     # anything, as opposed to whether the plumbing ran. It READS the tab that
     # nfl_beta_audit.py writes weekly and deliberately does not refit here: a
