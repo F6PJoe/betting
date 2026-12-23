@@ -575,12 +575,47 @@ def passes_done(gc, days_et: set) -> set:
 
 
 # ── Closing line + CLV ────────────────────────────────────────────────────────
+# A close taken hours before tip is not a close. When every book pulls a player
+# during the day, the last line we ever saw can be the very one we bet, so CLV
+# came out as exactly 0 — "the market did not move" — when the truth is that
+# there was no market left to compare with. Found 2026-12-23: 6 of 542 bets,
+# their last line 4 to 10.7 hours before tip (NFL had 760; its guard is d84582b).
+#
+# 120 MINUTES, the same rule as NFL: it keeps the 85-minute check, which reads
+# after the day's injury report, and drops the ~4-hour check and the clock-time
+# updates before it. The Closing Line is still recorded; only the CLV is withheld.
+CLV_MAX_SNAPSHOT_AGE_MIN = 120
+
+
+def blank_stale_clv(rows: list[list], ix: dict) -> int:
+    """Blank the CLV of every bet whose closing line is older than the limit.
+    Idempotent, so it also cleans rows written before the rule existed."""
+    blanked = 0
+    for r in rows:
+        captured, tip = c.parse_utc(r[ix["Closing Captured"]]), c.parse_utc(r[ix["Tip UTC"]])
+        if captured is None or tip is None:
+            continue
+        if tip - captured <= timedelta(minutes=CLV_MAX_SNAPSHOT_AGE_MIN):
+            continue
+        if any(str(r[ix[col]]).strip() for col in ("CLV Line", "CLV Price %")):
+            r[ix["CLV Line"]] = r[ix["CLV Price %"]] = ""
+            blanked += 1
+    return blanked
+
+
+def _save_bet_history(ws, header: list[str], rows: list[list]) -> None:
+    stamp_rows(header, rows)
+    c.safe_rewrite(ws, [header] + rows)
+    c.pin_formats(ws, header, BET_HISTORY_NUMBERS)
+
+
 def capture_closing_and_clv(gc) -> dict:
     """
     For every tracked bet whose game has tipped and whose close is not yet
     captured: closing line = books-weighted consensus of the LAST Line Log
     snapshot strictly before the OFFICIAL tip; closing price = best price at OUR
-    entry line in that snapshot (blank if no book still offers it).
+    entry line in that snapshot (blank if no book still offers it). CLV is left
+    blank when that snapshot is too old to count as a close (blank_stale_clv).
 
     Full lookback and idempotent: every uncaptured row is re-examined on every
     run, so a missed run is picked up later instead of lost.
@@ -595,6 +630,8 @@ def capture_closing_and_clv(gc) -> dict:
            and (c.parse_utc(r[ix["Tip UTC"]]) or now) <= now]
     pending = sum(1 for r in rows if not str(r[ix["Closing Captured"]]).strip()) - len(due)
     if not due:
+        if blank_stale_clv(rows, ix):                     # rows from before the rule
+            _save_bet_history(bh, header, rows)
         return {"captured": 0, "pending": pending, "no_snapshot": 0}
 
     events = {str(r[ix["Event ID"]]) for r in due}
@@ -637,10 +674,8 @@ def capture_closing_and_clv(gc) -> dict:
         r[ix["CLV Line"]] = "" if cl is None else cl
         r[ix["CLV Price %"]] = "" if cp is None else cp
         captured += 1
-    if captured:
-        stamp_rows(header, rows)
-        c.safe_rewrite(bh, [header] + rows)
-        c.pin_formats(bh, header, BET_HISTORY_NUMBERS)
+    if blank_stale_clv(rows, ix) or captured:
+        _save_bet_history(bh, header, rows)
     return {"captured": captured, "pending": pending, "no_snapshot": no_snapshot}
 
 
